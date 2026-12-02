@@ -93,7 +93,16 @@ Abra o endereço local informado pelo Vite (normalmente
 Verifique as conexões SQL do Zabbix e da aplicação em
 `http://localhost:3001/api/health`.
 `/api/dashboard` retorna dados ICMP, dos servidores e dos nobreaks. O painel atualiza
-automaticamente a cada 30 segundos.
+automaticamente a cada 30 segundos. Para reduzir a carga no banco do Zabbix, a API
+mantém o snapshot do dashboard e as consultas de histórico em memória por 5 segundos:
+vários clientes que atualizam no mesmo intervalo compartilham a mesma consulta. Se o
+banco do Zabbix ficar indisponível por pouco tempo, a API responde com o último
+snapshot (marcado como `stale`) em vez de derrubar os painéis. As métricas do snapshot
+são lidas em duas fases: primeiro os itens selecionados (tabela `items`, pequena) e
+depois o último valor de cada item pela chave primária de `history`/`history_uint`.
+Com a lista de itemids explícita, o otimizador aplica acesso direto no índice,
+evitando o sorteio (filesort) sobre centenas de milhões de linhas que subqueries
+correlacionadas causavam nas tabelas de histórico.
 Hosts ativos `NOBREAK-*` com o item `upsBatteryCharge` também aparecem em
 **Nobreaks**, com bateria, carga, autonomia, temperatura, alimentação e
 descrições dos triggers ativos do Zabbix.
@@ -104,6 +113,11 @@ Durante o desenvolvimento, a API escuta apenas em `127.0.0.1`. Para uma
 implantação dentro da rede interna, configure `API_HOST=0.0.0.0` e limite a porta
 da API no firewall aos clientes autorizados. Não exponha a porta MySQL à rede
 inteira; permita somente a origem da API e mantenha a conta SQL em leitura.
+
+Em produção, compile o frontend com `npm run build` e inicie apenas a API com
+`npm start`: quando a pasta `dist/` existir, a API serve o painel compilado junto
+com os endpoints, e as respostas JSON são comprimidas (gzip/brotli) quando o
+navegador aceita compressão.
 
 ## Personalização do painel
 

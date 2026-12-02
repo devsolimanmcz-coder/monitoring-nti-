@@ -5,6 +5,9 @@ import { getApplicationDatabase, initializeApplicationDatabase } from './app-dat
 const dataDirectory = path.resolve(process.env.APP_DATA_DIR || 'data')
 const legacyConfigPath = path.join(dataDirectory, 'dashboard.json')
 let updateQueue = Promise.resolve()
+// A API é o único escritor da configuração (processo único), então o cache em
+// memória só é invalidado pelos próprios pontos de escrita deste módulo.
+let cachedConfig = null
 
 const defaultSections = [
   { id: 'network', title: 'INFRAESTRUTURA - ATIVOS DE REDE', kind: 'icmp' },
@@ -524,12 +527,16 @@ function normalizeConfig(value) {
 }
 
 export async function readDashboardConfig() {
+  if (cachedConfig) return cachedConfig
   await initializeApplicationDatabase()
   const database = getApplicationDatabase()
   const [rows] = await database.execute(
     'SELECT payload FROM app_dashboard_config WHERE config_id = 1',
   )
-  if (rows.length) return normalizeConfig(JSON.parse(rows[0].payload))
+  if (rows.length) {
+    cachedConfig = normalizeConfig(JSON.parse(rows[0].payload))
+    return cachedConfig
+  }
 
   let initialConfig = structuredClone(DEFAULT_DASHBOARD_CONFIG)
   try {
@@ -545,7 +552,8 @@ export async function readDashboardConfig() {
   const [importedRows] = await database.execute(
     'SELECT payload FROM app_dashboard_config WHERE config_id = 1',
   )
-  return normalizeConfig(JSON.parse(importedRows[0].payload))
+  cachedConfig = normalizeConfig(JSON.parse(importedRows[0].payload))
+  return cachedConfig
 }
 
 export async function saveDashboardConfig(value) {
@@ -557,6 +565,7 @@ export async function saveDashboardConfig(value) {
     [JSON.stringify(normalized)],
   )
 
+  cachedConfig = normalized
   return normalized
 }
 
@@ -680,6 +689,12 @@ export function mergeDashboardConfig(currentValue, incomingValue, baseValue) {
 
 export function updateDashboardConfig(updater) {
   const operation = updateQueue.then(async () => {
+    // Caminho rápido: se o updater não altera a configuração em memória,
+    // nenhuma leitura nem escrita no banco é necessária.
+    if (cachedConfig) {
+      const candidate = normalizeConfig(await updater(structuredClone(cachedConfig)))
+      if (configsEqual(candidate, cachedConfig)) return candidate
+    }
     await initializeApplicationDatabase()
     const database = getApplicationDatabase()
     const connection = await database.getConnection()
@@ -708,6 +723,7 @@ export function updateDashboardConfig(updater) {
         )
       }
       await connection.commit()
+      cachedConfig = updated
       return updated
     } catch (error) {
       await connection.rollback()

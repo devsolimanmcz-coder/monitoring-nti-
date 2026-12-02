@@ -1,6 +1,10 @@
 import 'dotenv/config'
+import compression from 'compression'
 import express from 'express'
+import { existsSync } from 'node:fs'
+import path from 'node:path'
 import mysql from 'mysql2/promise'
+import { fileURLToPath } from 'node:url'
 import {
   addUser,
   authenticateUser,
@@ -14,12 +18,8 @@ import {
 import {
   CATALOG_HOSTS_QUERY,
   CATALOG_QUERY,
-  ICMP_QUERY,
   ITEM_TYPE_BATCH_QUERY,
   ITEM_TYPE_QUERY,
-  SERVER_DISKS_QUERY,
-  SERVER_METRICS_QUERY,
-  UPS_METRICS_QUERY,
   UPS_TRIGGERS_QUERY,
 } from './queries.js'
 import { evaluateAlerts } from './alert-engine.js'
@@ -34,9 +34,11 @@ import {
   getApplicationDatabase,
   initializeApplicationDatabase,
 } from './app-database.js'
+import { fetchDashboardData } from './zabbix-dashboard.js'
 
 const app = express()
 app.use(express.json({ limit: '1mb' }))
+app.use(compression())
 const port = Number(process.env.API_PORT || 3001)
 const host = process.env.API_HOST || '127.0.0.1'
 const SESSION_COOKIE = 'nti_pulse_session'
@@ -345,6 +347,67 @@ app.get('/api/catalog/hosts', requireAuth, requireRole('administrator', 'moderat
   }
 })
 
+const HISTORY_TTL_MS = 5_000
+const HISTORY_CACHE_LIMIT = 100
+const historyCache = new Map()
+
+function pruneHistoryCache(now) {
+  for (const [key, entry] of historyCache) {
+    if (now - entry.at >= HISTORY_TTL_MS) historyCache.delete(key)
+  }
+  while (historyCache.size > HISTORY_CACHE_LIMIT) {
+    historyCache.delete(historyCache.keys().next().value)
+  }
+}
+
+async function readBatchHistory(itemIds, range, seconds) {
+  const database = getPool()
+  const placeholders = itemIds.map(() => '?').join(',')
+  const metadataQuery = ITEM_TYPE_BATCH_QUERY.replace('%s', placeholders)
+  const [items] = await database.execute(metadataQuery, itemIds)
+  const result = Object.fromEntries(items.map((item) => [Number(item.itemid), {
+    item: {
+      itemId: Number(item.itemid),
+      hostName: item.host_name,
+      itemName: item.item_name,
+      unit: item.units || '',
+    },
+    range,
+    points: [],
+  }]))
+
+  for (const [valueType, table] of [[0, 'history'], [3, 'history_uint']]) {
+    const tableIds = items.filter((item) => Number(item.value_type) === valueType).map((item) => Number(item.itemid))
+    if (!tableIds.length) continue
+    const bucketSeconds = Math.max(1, Math.floor(seconds / 300))
+    const recentSamples = tableIds.map(() => (
+      `(SELECT itemid, bucket * ${bucketSeconds} AS clock, average_value AS value FROM (
+        SELECT itemid, bucket, AVG(value) AS average_value FROM (
+          SELECT itemid, FLOOR(clock / ${bucketSeconds}) AS bucket, value
+          FROM ${table}
+          WHERE itemid = ? AND clock >= UNIX_TIMESTAMP() - ?
+        ) AS samples
+        GROUP BY itemid, bucket
+        ORDER BY bucket DESC
+        LIMIT 300
+      ) AS bucket_averages)`
+    )).join(' UNION ALL ')
+    const [rows] = await database.execute(
+      `SELECT itemid, clock, value FROM (${recentSamples}) AS recent ORDER BY itemid, clock`,
+      tableIds.flatMap((itemId) => [itemId, seconds]),
+    )
+    for (const row of rows) {
+      const metric = result[Number(row.itemid)]
+      metric.points.push({
+        time: new Date(Number(row.clock) * 1000).toISOString(),
+        value: toNullableNumber(row.value),
+      })
+    }
+  }
+
+  return result
+}
+
 app.get('/api/history', requireAuth, async (request, response) => {
   const rawIds = typeof request.query.itemIds === 'string' ? request.query.itemIds : ''
   const itemIds = [...new Set(rawIds.split(',').map(Number))]
@@ -360,50 +423,16 @@ app.get('/api/history', requireAuth, async (request, response) => {
       response.status(403).json({ error: 'Esse histórico não pertence aos painéis atribuídos à sua conta.' })
       return
     }
-    const database = getPool()
-    const placeholders = itemIds.map(() => '?').join(',')
-    const metadataQuery = ITEM_TYPE_BATCH_QUERY.replace('%s', placeholders)
-    const [items] = await database.execute(metadataQuery, itemIds)
-    const result = Object.fromEntries(items.map((item) => [Number(item.itemid), {
-      item: {
-        itemId: Number(item.itemid),
-        hostName: item.host_name,
-        itemName: item.item_name,
-        unit: item.units || '',
-      },
-      range,
-      points: [],
-    }]))
-
-    for (const [valueType, table] of [[0, 'history'], [3, 'history_uint']]) {
-      const tableIds = items.filter((item) => Number(item.value_type) === valueType).map((item) => Number(item.itemid))
-      if (!tableIds.length) continue
-      const bucketSeconds = Math.max(1, Math.floor(seconds / 300))
-      const recentSamples = tableIds.map(() => (
-        `(SELECT itemid, bucket * ${bucketSeconds} AS clock, average_value AS value FROM (
-          SELECT itemid, bucket, AVG(value) AS average_value FROM (
-            SELECT itemid, FLOOR(clock / ${bucketSeconds}) AS bucket, value
-            FROM ${table}
-            WHERE itemid = ? AND clock >= UNIX_TIMESTAMP() - ?
-          ) AS samples
-          GROUP BY itemid, bucket
-          ORDER BY bucket DESC
-          LIMIT 300
-        ) AS bucket_averages)`
-      )).join(' UNION ALL ')
-      const [rows] = await database.execute(
-        `SELECT itemid, clock, value FROM (${recentSamples}) AS recent ORDER BY itemid, clock`,
-        tableIds.flatMap((itemId) => [itemId, seconds]),
-      )
-      for (const row of rows) {
-        const metric = result[Number(row.itemid)]
-        metric.points.push({
-          time: new Date(Number(row.clock) * 1000).toISOString(),
-          value: toNullableNumber(row.value),
-        })
-      }
+    // Clientes que exibem os mesmos itens compartilham a consulta em lote.
+    const key = `${range}:${[...itemIds].sort((a, b) => a - b).join(',')}`
+    const now = Date.now()
+    pruneHistoryCache(now)
+    const cached = historyCache.get(key)
+    let result = cached ? cached.data : null
+    if (!result) {
+      result = await readBatchHistory(itemIds, range, seconds)
+      historyCache.set(key, { at: Date.now(), data: result })
     }
-
     response.json(result)
   } catch (error) {
     console.error('Consulta em lote do histórico falhou:', error.message)
@@ -496,91 +525,140 @@ app.post('/api/alerts/:alertId/acknowledge', requireAuth, requireRole('administr
   }
 })
 
-app.get('/api/dashboard', requireAuth, async (request, response) => {
-  try {
-    const database = getPool()
-    const [icmpRows, serverRows, diskRows, upsRows, upsTriggerRows] = await Promise.all([
-      database.query(ICMP_QUERY).then(([rows]) => rows),
-      database.query(SERVER_METRICS_QUERY).then(([rows]) => rows),
-      database.query(SERVER_DISKS_QUERY).then(([rows]) => rows),
-      database.query(UPS_METRICS_QUERY).then(([rows]) => rows),
-      database.query(UPS_TRIGGERS_QUERY).then(([rows]) => rows),
-    ])
+const SNAPSHOT_TTL_MS = 5_000
+const SNAPSHOT_STALE_MS = 60_000
+let dashboardSnapshot = null
+let dashboardSnapshotInFlight = null
 
-    const upsTriggersByHost = new Map()
-    for (const row of upsTriggerRows) {
+async function fetchDashboardSnapshot() {
+  const database = getPool()
+  // Duas fases (itens -> últimos valores por itemid explícito) + triggers em
+  // paralelo; evita os filesort das subqueries antigas em history_uint.
+  const [{ icmpRows, serverRows, diskRows, upsRows }, [upsTriggerRows]] = await Promise.all([
+    fetchDashboardData(database),
+    database.query(UPS_TRIGGERS_QUERY),
+  ])
+
+  const upsTriggersByHost = new Map()
+  for (const row of upsTriggerRows) {
+    const triggers = upsTriggersByHost.get(row.host_name) || []
+    triggers.push({
+      id: String(row.triggerid),
+      description: row.description,
+      priority: Number(row.priority),
+      startedAt: row.lastchange
+        ? new Date(Number(row.lastchange) * 1000).toISOString()
+        : null,
+    })
+    upsTriggersByHost.set(row.host_name, triggers)
+  }
+
+  const disksByHost = new Map()
+  for (const row of diskRows) {
+    const disks = disksByHost.get(row.host_name) || []
+    disks.push({
+      drive: row.drive,
+      used_pct: toNullableNumber(row.used_pct),
+      used_gib: toNullableNumber(row.used_gib),
+      total_gib: toNullableNumber(row.total_gib),
+    })
+    disksByHost.set(row.host_name, disks)
+  }
+
+  return {
+    updatedAt: new Date().toISOString(),
+    icmp: icmpRows.map((row) => ({
+      ...row,
+      icmp_ms: toNullableNumber(row.icmp_ms),
+      ping_value: toNullableNumber(row.ping_value),
+      icmp_loss: toNullableNumber(row.icmp_loss),
+      default_section_id: row.section_id,
+    })),
+    servers: serverRows.map((row) => ({
+      host_name: row.host_name,
+      status_text: row.status_text,
+      last_metric_at: row.last_metric_clock
+        ? new Date(Number(row.last_metric_clock) * 1000).toISOString()
+        : null,
+      cpu_pct: toNullableNumber(row.cpu_pct),
+      ram_pct: toNullableNumber(row.ram_pct),
+      ram_used_gib: toNullableNumber(row.ram_used_gib),
+      ram_total_gib: toNullableNumber(row.ram_total_gib),
+      disks: disksByHost.get(row.host_name) || [],
+    })),
+    ups: upsRows.map((row) => {
+      const pingClock = row.ping_clock ? Number(row.ping_clock) : null
+      const pingValue = toNullableNumber(row.ping_value)
       const triggers = upsTriggersByHost.get(row.host_name) || []
-      triggers.push({
-        id: String(row.triggerid),
-        description: row.description,
-        priority: Number(row.priority),
-        startedAt: row.lastchange
-          ? new Date(Number(row.lastchange) * 1000).toISOString()
-          : null,
-      })
-      upsTriggersByHost.set(row.host_name, triggers)
-    }
-
-    const disksByHost = new Map()
-    for (const row of diskRows) {
-      const disks = disksByHost.get(row.host_name) || []
-      disks.push({
-        drive: row.drive,
-        used_pct: toNullableNumber(row.used_pct),
-        used_gib: toNullableNumber(row.used_gib),
-        total_gib: toNullableNumber(row.total_gib),
-      })
-      disksByHost.set(row.host_name, disks)
-    }
-
-    const dashboard = {
-      updatedAt: new Date().toISOString(),
-      icmp: icmpRows.map((row) => ({
-        ...row,
-        icmp_ms: toNullableNumber(row.icmp_ms),
-        ping_value: toNullableNumber(row.ping_value),
-        icmp_loss: toNullableNumber(row.icmp_loss),
-        default_section_id: row.section_id,
-      })),
-      servers: serverRows.map((row) => ({
+      const stalePing = pingValue === null || !pingClock || Math.floor(Date.now() / 1000) - pingClock > 180
+      return {
         host_name: row.host_name,
-        status_text: row.status_text,
+        status_text: stalePing
+          ? 'SEM DADOS'
+          : pingValue === 0
+            ? 'OFFLINE'
+            : triggers.length
+              ? 'ALERTA'
+              : 'ONLINE',
+        battery_pct: toNullableNumber(row.battery_pct),
+        load_pct: toNullableNumber(row.load_pct),
+        output_source: toNullableNumber(row.output_source),
+        runtime_minutes: toNullableNumber(row.runtime_minutes),
+        temperature_c: toNullableNumber(row.temperature_c),
+        battery_status: toNullableNumber(row.battery_status),
         last_metric_at: row.last_metric_clock
           ? new Date(Number(row.last_metric_clock) * 1000).toISOString()
           : null,
-        cpu_pct: toNullableNumber(row.cpu_pct),
-        ram_pct: toNullableNumber(row.ram_pct),
-        ram_used_gib: toNullableNumber(row.ram_used_gib),
-        ram_total_gib: toNullableNumber(row.ram_total_gib),
-        disks: disksByHost.get(row.host_name) || [],
-      })),
-      ups: upsRows.map((row) => {
-        const pingClock = row.ping_clock ? Number(row.ping_clock) : null
-        const pingValue = toNullableNumber(row.ping_value)
-        const triggers = upsTriggersByHost.get(row.host_name) || []
-        const stalePing = pingValue === null || !pingClock || Math.floor(Date.now() / 1000) - pingClock > 180
-        return {
-          host_name: row.host_name,
-          status_text: stalePing
-            ? 'SEM DADOS'
-            : pingValue === 0
-              ? 'OFFLINE'
-              : triggers.length
-                ? 'ALERTA'
-                : 'ONLINE',
-          battery_pct: toNullableNumber(row.battery_pct),
-          load_pct: toNullableNumber(row.load_pct),
-          output_source: toNullableNumber(row.output_source),
-          runtime_minutes: toNullableNumber(row.runtime_minutes),
-          temperature_c: toNullableNumber(row.temperature_c),
-          battery_status: toNullableNumber(row.battery_status),
-          last_metric_at: row.last_metric_clock
-            ? new Date(Number(row.last_metric_clock) * 1000).toISOString()
-            : null,
-          triggers,
-        }
-      }),
-    }
+        triggers,
+      }
+    }),
+  }
+}
+
+function getDashboardSnapshot() {
+  // Consolidam em uma consulta as atualizações de vários clientes feitas no
+  // mesmo intervalo; em falha recente, serve o último snapshot por até 60s.
+  const requestedAt = Date.now()
+  if (dashboardSnapshot && requestedAt - dashboardSnapshot.at < SNAPSHOT_TTL_MS) {
+    return Promise.resolve({ data: dashboardSnapshot.data, stale: false })
+  }
+  if (!dashboardSnapshotInFlight) {
+    dashboardSnapshotInFlight = fetchDashboardSnapshot()
+      .then((data) => {
+        dashboardSnapshot = { at: Date.now(), data }
+        return data
+      })
+      .finally(() => {
+        dashboardSnapshotInFlight = null
+      })
+  }
+  return dashboardSnapshotInFlight.then(
+    (data) => ({ data, stale: false }),
+    (error) => {
+      if (dashboardSnapshot && requestedAt - dashboardSnapshot.at < SNAPSHOT_STALE_MS) {
+        return { data: dashboardSnapshot.data, stale: true }
+      }
+      throw error
+    },
+  )
+}
+
+app.get('/api/dashboard', requireAuth, async (request, response) => {
+  let snapshot
+  try {
+    snapshot = await getDashboardSnapshot()
+  } catch (error) {
+    console.error('Consulta do dashboard falhou:', error.message)
+    response.status(503).json({
+      error: error.message.startsWith('Configuração ausente')
+        ? error.message
+        : 'Falha ao consultar o banco Zabbix. Verifique a conexão e os privilégios SELECT.',
+    })
+    return
+  }
+
+  const dashboard = snapshot.data
+  try {
     let savedConfig
     try {
       savedConfig = await updateDashboardConfig((config) => evaluateAlerts(config, dashboard))
@@ -591,6 +669,7 @@ app.get('/api/dashboard', requireAuth, async (request, response) => {
     }
     const responseDashboard = {
       ...dashboard,
+      ...(snapshot.stale ? { stale: true } : {}),
       alerts: savedConfig.alerts,
       alertEvents: savedConfig.alertEvents,
       preferences: savedConfig.preferences,
@@ -627,18 +706,27 @@ app.get('/api/dashboard', requireAuth, async (request, response) => {
     }
     response.json(responseDashboard)
   } catch (error) {
-    console.error('Consulta do dashboard falhou:', error.message)
-    response.status(503).json({
-      error: error.message.startsWith('Configuração ausente')
-        ? error.message
-        : 'Falha ao consultar o banco Zabbix. Verifique a conexão e os privilégios SELECT.',
-    })
+    console.error('Montagem da resposta do dashboard falhou:', error.message)
+    response.status(503).json({ error: 'Não foi possível montar a resposta do painel.' })
   }
 })
 
 app.use('/api', (request, response) => {
   response.status(404).json({ error: 'Este serviço da API não foi encontrado. Atualize a página e tente novamente.' })
 })
+
+// Em produção a API também serve o frontend compilado (npm run build).
+const distDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist')
+if (existsSync(distDirectory)) {
+  app.use(express.static(distDirectory))
+  app.use((request, response, next) => {
+    if (request.method === 'GET' && !request.path.startsWith('/api')) {
+      response.sendFile(path.join(distDirectory, 'index.html'))
+      return
+    }
+    next()
+  })
+}
 
 app.use((error, request, response, next) => {
   if (response.headersSent) {
