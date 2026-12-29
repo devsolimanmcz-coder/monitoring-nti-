@@ -25,10 +25,14 @@ import {
 import { evaluateAlerts } from './alert-engine.js'
 import {
   mergeDashboardConfig,
+  mergeImportedConfig,
   readDashboardConfig,
   updateDashboardConfig,
 } from './dashboard-config.js'
-import { assertModeratorConfigUpdate } from './dashboard-permissions.js'
+import {
+  assertModeratorConfigUpdate,
+  assertViewerOwnDashboardsUpdate,
+} from './dashboard-permissions.js'
 import {
   closeApplicationDatabase,
   getApplicationDatabase,
@@ -103,9 +107,20 @@ function requireRole(...roles) {
   }
 }
 
+// Visibilidade por conta: administradores veem tudo; as demais contas veem
+// painéis públicos, os criados por elas e os atribuídos pelo administrador.
+function visibleDashboardsForUser(dashboards, user) {
+  if (user.role === 'administrator') return dashboards
+  return dashboards.filter((item) => (
+    item.visibility === 'public'
+    || item.ownerId === user.id
+    || user.dashboardIds.includes(item.id)
+  ))
+}
+
 function filteredConfigForUser(config, user) {
-  if (user.role !== 'view') return config
-  const dashboards = config.dashboards.filter((item) => user.dashboardIds.includes(item.id))
+  const dashboards = visibleDashboardsForUser(config.dashboards, user)
+  if (user.role === 'administrator' || dashboards.length === config.dashboards.length) return config
   if (!dashboards.length) return null
   return {
     ...config,
@@ -123,7 +138,11 @@ async function userCanReadHistoryItems(user, itemIds) {
   if (user.role !== 'view') return true
   const config = await readDashboardConfig()
   const permittedIds = new Set(config.dashboards
-    .filter((dashboard) => user.dashboardIds.includes(dashboard.id))
+    .filter((dashboard) => (
+      dashboard.visibility === 'public'
+      || dashboard.ownerId === user.id
+      || user.dashboardIds.includes(dashboard.id)
+    ))
     .flatMap((dashboard) => [
       ...dashboard.widgets.flatMap((widget) => widget.itemIds || [widget.itemId]),
       ...dashboard.connections.flatMap((connection) => Object.values(
@@ -173,15 +192,34 @@ function toNullableNumber(value) {
 app.post('/api/auth/login', async (request, response) => {
   try {
     const session = await authenticateUser(request.body?.username, request.body?.password, request.ip)
+    const user = session.user
+    // Mantém o mesmo critério do /api/auth/me: a lista de painéis da conta
+    // visualizadora é a de painéis visíveis (públicos + próprios + atribuídos).
+    const nextUser = user.role === 'view'
+      ? await readDashboardConfig()
+          .then((config) => ({ ...user, dashboardIds: visibleDashboardsForUser(config.dashboards, user).map((item) => item.id) }))
+          .catch(() => user)
+      : user
     setSessionCookie(response, session.token)
-    response.json({ user: session.user, expiresIn: session.expiresIn })
+    response.json({ user: nextUser, expiresIn: session.expiresIn })
   } catch (error) {
     response.status(error.code ? 500 : 401).json({ error: error.message })
   }
 })
 
-app.get('/api/auth/me', requireAuth, (request, response) => {
-  response.json({ user: request.authUser })
+app.get('/api/auth/me', requireAuth, async (request, response) => {
+  const user = request.authUser
+  // Contas visualizadoras recebem a lista de painéis que realmente enxergam
+  // (públicos + criados por elas + atribuídos); o front-end usa essa lista
+  // para redirecionar e liberar a criação do primeiro painel.
+  if (user.role !== 'view') {
+    response.json({ user })
+    return
+  }
+  const config = await readDashboardConfig()
+  response.json({
+    user: { ...user, dashboardIds: visibleDashboardsForUser(config.dashboards, user).map((item) => item.id) },
+  })
 })
 
 app.post('/api/auth/logout', async (request, response) => {
@@ -269,9 +307,12 @@ app.get('/api/health', async (_request, response) => {
 
 app.get('/api/dashboard-config', requireAuth, async (request, response) => {
   try {
-    const config = filteredConfigForUser(await readDashboardConfig(), request.authUser)
+    const fullConfig = await readDashboardConfig()
+    const config = filteredConfigForUser(fullConfig, request.authUser)
     if (!config) {
-      response.status(403).json({ error: 'Nenhum painel está atribuído à sua conta. Peça ao administrador que atribua um painel.' })
+      // Conta sem nenhum painel visível ainda: devolve uma configuração
+      // válida e vazia para que o usuário possa criar o próprio painel.
+      response.json({ ...fullConfig, dashboards: [], activeDashboardId: '', defaultDashboardId: '' })
       return
     }
     response.json(config)
@@ -281,7 +322,7 @@ app.get('/api/dashboard-config', requireAuth, async (request, response) => {
   }
 })
 
-app.put('/api/dashboard-config', requireAuth, requireRole('administrator', 'moderator'), async (request, response) => {
+app.put('/api/dashboard-config', requireAuth, async (request, response) => {
   try {
     const { baseConfig, ...incomingConfig } = request.body || {}
     if (!baseConfig) {
@@ -289,11 +330,31 @@ app.put('/api/dashboard-config', requireAuth, requireRole('administrator', 'mode
       error.statusCode = 428
       throw error
     }
-    response.json(await updateDashboardConfig((persisted) => {
+    // O painel inicial é definido apenas pelo administrador. As demais
+    // contas enviam o valor que receberam na visão filtrada (o primeiro
+    // painel visível), que não pode valer como alteração da escolha global.
+    if (request.authUser.role !== 'administrator') {
+      incomingConfig.defaultDashboardId = baseConfig.defaultDashboardId
+    }
+    const saved = await updateDashboardConfig((persisted) => {
       const merged = mergeDashboardConfig(persisted, incomingConfig, baseConfig)
       if (request.authUser.role === 'moderator') assertModeratorConfigUpdate(persisted, merged)
+      if (request.authUser.role === 'view') assertViewerOwnDashboardsUpdate(request.authUser, persisted, merged)
       return merged
-    }))
+    })
+    // A resposta respeita a visibilidade da conta: o front-end usa o
+    // payload para atualizar o estado, então nunca pode receber painéis
+    // que a conta não enxerga.
+    if (request.authUser.role === 'administrator') {
+      response.json(saved)
+      return
+    }
+    const visible = filteredConfigForUser(saved, request.authUser)
+    if (visible) {
+      response.json(visible)
+      return
+    }
+    response.json({ ...saved, dashboards: [], activeDashboardId: '', defaultDashboardId: '' })
   } catch (error) {
     console.error('Salvamento da configuração do dashboard falhou:', error.message)
     response.status(error.statusCode || (error.code ? 500 : 400)).json({
@@ -304,7 +365,45 @@ app.put('/api/dashboard-config', requireAuth, requireRole('administrator', 'mode
   }
 })
 
-app.get('/api/catalog', requireAuth, requireRole('administrator', 'moderator'), async (request, response) => {
+app.get('/api/backup/export', requireAuth, requireRole('administrator'), async (_request, response) => {
+  try {
+    const config = await readDashboardConfig()
+    const stamp = new Date().toISOString().slice(0, 10)
+    response.setHeader('Content-Disposition', `attachment; filename="ntibix-paineis-${stamp}.json"`)
+    response.json({
+      format: 'ntibix-config',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      dashboardCount: config.dashboards.length,
+      config,
+    })
+  } catch (error) {
+    console.error('Exportação dos painéis falhou:', error.message)
+    response.status(500).json({ error: 'Não foi possível exportar os painéis.' })
+  }
+})
+
+app.post('/api/backup/import', requireAuth, requireRole('administrator'), async (request, response) => {
+  const body = request.body || {}
+  const mode = body.mode === 'replace' ? 'replace' : 'merge'
+  if (body.format !== 'ntibix-config' || !body.config || typeof body.config !== 'object' || Array.isArray(body.config)) {
+    response.status(400).json({ error: 'Arquivo inválido. Selecione o JSON gerado pelo botão Exportar painéis.' })
+    return
+  }
+  try {
+    const imported = await updateDashboardConfig((current) => mergeImportedConfig(current, body.config, mode))
+    response.json({ mode, dashboards: imported.dashboards.length })
+  } catch (error) {
+    console.error('Importação dos painéis falhou:', error.message)
+    response.status(error.code ? 500 : 400).json({
+      error: error.code
+        ? 'Não foi possível importar os painéis no banco da aplicação.'
+        : error.message || 'Não foi possível importar os painéis.',
+    })
+  }
+})
+
+app.get('/api/catalog', requireAuth, async (request, response) => {
   try {
     const hostIdValue = request.query.hostId
     const hostId = hostIdValue === undefined ? 0 : Number(hostIdValue)
@@ -337,7 +436,7 @@ app.get('/api/catalog', requireAuth, requireRole('administrator', 'moderator'), 
   }
 })
 
-app.get('/api/catalog/hosts', requireAuth, requireRole('administrator', 'moderator'), async (_request, response) => {
+app.get('/api/catalog/hosts', requireAuth, async (_request, response) => {
   try {
     const [rows] = await getPool().query(CATALOG_HOSTS_QUERY)
     response.json(rows.map((row) => ({ hostId: Number(row.hostid), hostName: row.host })))
@@ -674,21 +773,19 @@ app.get('/api/dashboard', requireAuth, async (request, response) => {
       alertEvents: savedConfig.alertEvents,
       preferences: savedConfig.preferences,
     }
-    if (request.authUser.role === 'view') {
-      const config = filteredConfigForUser(savedConfig, request.authUser)
-      if (!config) {
-        response.status(403).json({ error: 'Nenhum painel está atribuído à sua conta.' })
-        return
-      }
-      const permittedKinds = new Set(config.dashboards.flatMap((item) => item.sections.map((section) => section.kind)))
-      const permittedHosts = new Set(config.dashboards.flatMap((item) => item.widgets.flatMap((widget) => [
+    if (request.authUser.role !== 'administrator') {
+      // Sem painéis visíveis a lista de permissões fica vazia: todos os
+      // dados são filtrados e o usuário trabalha com painéis vazios.
+      const dashboards = filteredConfigForUser(savedConfig, request.authUser)?.dashboards || []
+      const permittedKinds = new Set(dashboards.flatMap((item) => item.sections.map((section) => section.kind)))
+      const permittedHosts = new Set(dashboards.flatMap((item) => item.widgets.flatMap((widget) => [
         widget.hostName,
         ...(widget.items || []).map((metric) => metric.hostName),
       ]).filter(Boolean)))
-      const permittedUpsHosts = new Set(config.dashboards.flatMap((item) => item.widgets
+      const permittedUpsHosts = new Set(dashboards.flatMap((item) => item.widgets
         .filter((widget) => widget.type === 'ups')
         .map((widget) => widget.hostName)))
-      const canReadUpsSection = config.dashboards.some((item) => item.sections.some((section) => section.kind === 'ups'))
+      const canReadUpsSection = dashboards.some((item) => item.sections.some((section) => section.kind === 'ups'))
       responseDashboard.icmp = permittedKinds.has('icmp') ? responseDashboard.icmp : []
       responseDashboard.servers = permittedKinds.has('servers') ? responseDashboard.servers : []
       responseDashboard.ups = canReadUpsSection

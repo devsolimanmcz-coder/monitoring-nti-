@@ -93,6 +93,40 @@ function ConfirmDialog({ title, message, confirmLabel = 'Excluir', onCancel, onC
   )
 }
 
+function ImportDialog({ source, busy, onCancel, onImport }) {
+  const [mode, setMode] = useState('merge')
+  const exportedAt = source.exportedAt ? new Date(source.exportedAt).toLocaleString('pt-BR') : null
+  return (
+    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => {
+      if (event.target === event.currentTarget && !busy) onCancel()
+    }}>
+      <section className="section-dialog import-dialog" role="alertdialog" aria-modal="true" aria-label="Importar painéis">
+        <div className="dialog-heading">
+          <div><div className="eyebrow"><span className="eyebrow-line" />MIGRAÇÃO DE PAINÉIS</div><h2>Importar {source.dashboardCount} painel(is)?</h2></div>
+        </div>
+        <p className="confirm-dialog-message">
+          Arquivo <strong>{source.fileName}</strong>{exportedAt ? <> · exportado em {exportedAt}</> : ''}.
+          Escolha como o arquivo se combina com os painéis atuais.
+        </p>
+        <div className="import-mode-list" role="radiogroup" aria-label="Modo de importação">
+          <label>
+            <input type="radio" name="import-mode" checked={mode === 'merge'} onChange={() => setMode('merge')} disabled={busy} />
+            <span><strong>Mesclar com os atuais</strong><small>Atualiza os painéis com o mesmo identificador, adiciona os novos e mantém os demais.</small></span>
+          </label>
+          <label>
+            <input type="radio" name="import-mode" checked={mode === 'replace'} onChange={() => setMode('replace')} disabled={busy} />
+            <span><strong>Substituir tudo</strong><small>Remove os painéis atuais e aplica o arquivo exatamente como foi exportado.</small></span>
+          </label>
+        </div>
+        <div className="dialog-actions">
+          <button className="dialog-cancel" type="button" onClick={onCancel} disabled={busy}>Cancelar</button>
+          <button className="dialog-submit" type="button" onClick={() => onImport(mode)} disabled={busy}>{busy ? 'Importando...' : 'Importar'}</button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
 function orderVisible(items, order = [], hidden = []) {
   const positions = new Map(order.map((name, index) => [name, index]))
   return items
@@ -134,6 +168,10 @@ function Icon({ name, size = 18, ...props }) {
     plus: <><path d="M12 5v14M5 12h14" /></>,
     grip: <><circle cx="9" cy="5" r="1" /><circle cx="15" cy="5" r="1" /><circle cx="9" cy="12" r="1" /><circle cx="15" cy="12" r="1" /><circle cx="9" cy="19" r="1" /><circle cx="15" cy="19" r="1" /></>,
     trash: <><path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m4 4v6m6-6v6" /></>,
+    download: <><path d="M12 3v11" /><path d="m7 10 5 5 5-5" /><path d="M4 21h16" /></>,
+    upload: <><path d="M12 14V3" /><path d="m7 7 5-5 5 5" /><path d="M4 21h16" /></>,
+    lock: <><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></>,
+    globe: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18" /></>,
   }
 
   return (
@@ -240,7 +278,7 @@ function StatusBadge({ status }) {
   const tone = status === 'ONLINE' ? 'online' : status === 'ALERTA' ? 'warning' : status === 'OFFLINE' ? 'offline' : 'unknown'
   const icon = tone === 'online' ? 'check' : tone === 'unknown' ? 'clock' : 'alert'
   const label = { ONLINE: 'DISPONÍVEL', OFFLINE: 'INDISPONÍVEL', ALERTA: 'ALERTA', 'SEM DADOS': 'SEM DADOS', 'PING SEM DADOS': 'PING SEM DADOS' }[status] || status || 'SEM DADOS'
-  return <span className={`status-badge ${tone}`}><Icon name={icon} size={12} />{label}</span>
+  return <span className={`status-badge ${tone}`}><Icon name={icon} size={14} />{label}</span>
 }
 
 function alertEventLabel(action) {
@@ -347,23 +385,24 @@ function ServerCard({ server, alerts = [], diskWarningPct = 80, diskCriticalPct 
         <div className="disk-heading"><span>ARMAZENAMENTO</span><span>Por volume</span></div>
         {server.disks.length > 0 ? (
           <div className="disk-list">
-            {server.disks.map((disk) => (
-              <div
-                className={`disk-row ${disk.used_pct >= diskCriticalPct ? 'disk-row-critical' : disk.used_pct >= diskWarningPct ? 'disk-row-warning' : ''}`}
-                key={`${server.host_name}-${disk.drive}`}
-                title={alerts.find((alert) => alert.type === 'disk_usage' && alert.description.includes(`Disco ${disk.drive}`))?.description}
-              >
-                <div className="disk-row-heading"><strong>{disk.drive}</strong><b>{disk.used_pct === null ? 'N/D' : `${formatNumber(disk.used_pct)}%`}</b></div>
-                <div className="resource-track disk-track" role="meter" aria-label={`Disco ${disk.drive}`} aria-valuemin="0" aria-valuemax="100" aria-valuenow={disk.used_pct === null ? 0 : Math.max(0, Math.min(100, Number(disk.used_pct)))}>
-                  <span className={`resource-fill disk-fill ${disk.used_pct >= diskCriticalPct ? 'critical' : disk.used_pct >= diskWarningPct ? 'warning' : ''}`} style={{ width: `${disk.used_pct === null ? 0 : Math.max(0, Math.min(100, Number(disk.used_pct)))}%` }} />
+            {server.disks.map((disk) => {
+              const diskAlert = alerts.find((alert) => alert.type === 'disk_usage' && alert.description.includes(`Disco ${disk.drive}`))
+              const capacityText = disk.used_gib !== null && disk.total_gib !== null
+                ? `${formatCapacity(disk.used_gib)} / ${formatCapacity(disk.total_gib)} utilizados`
+                : 'Capacidade indisponível'
+              return (
+                <div
+                  className={`disk-row ${disk.used_pct >= diskCriticalPct ? 'disk-row-critical' : disk.used_pct >= diskWarningPct ? 'disk-row-warning' : ''}`}
+                  key={`${server.host_name}-${disk.drive}`}
+                  title={diskAlert ? `Disco ${disk.drive} · ${capacityText} · ${diskAlert.description}` : `Disco ${disk.drive} · ${capacityText}`}
+                >
+                  <div className="disk-row-heading"><strong>{disk.drive}</strong><b>{disk.used_pct === null ? 'N/D' : `${formatNumber(disk.used_pct)}%`}</b></div>
+                  <div className="resource-track disk-track" role="meter" aria-label={`Disco ${disk.drive}`} aria-valuemin="0" aria-valuemax="100" aria-valuenow={disk.used_pct === null ? 0 : Math.max(0, Math.min(100, Number(disk.used_pct)))}>
+                    <span className={`resource-fill disk-fill ${disk.used_pct >= diskCriticalPct ? 'critical' : disk.used_pct >= diskWarningPct ? 'warning' : ''}`} style={{ width: `${disk.used_pct === null ? 0 : Math.max(0, Math.min(100, Number(disk.used_pct)))}%` }} />
+                  </div>
                 </div>
-                <span className="disk-detail">
-                  {disk.used_gib !== null && disk.total_gib !== null
-                    ? `${formatCapacity(disk.used_gib)} / ${formatCapacity(disk.total_gib)} utilizados`
-                    : 'Capacidade indisponível'}
-                </span>
-              </div>
-            ))}
+              )
+            })}
           </div>
         ) : <p className="empty-inline">Sem dados de volumes</p>}
       </div>
@@ -1067,14 +1106,15 @@ function WidgetDialog({ onClose, onSave, widget, dashboardType, sectionId, secti
   )
 }
 
-function DashboardCreateDialog({ onClose, onCreate }) {
+function DashboardCreateDialog({ onClose, onCreate, defaultVisibility = 'private' }) {
   const [title, setTitle] = useState('')
   const [type, setType] = useState('general')
+  const [visibility, setVisibility] = useState(defaultVisibility === 'public' ? 'public' : 'private')
 
   function submit(event) {
     event.preventDefault()
     const cleanTitle = title.trim()
-    if (cleanTitle) onCreate({ title: cleanTitle, type })
+    if (cleanTitle) onCreate({ title: cleanTitle, type, visibility })
   }
 
   return (
@@ -1083,7 +1123,14 @@ function DashboardCreateDialog({ onClose, onCreate }) {
         <div className="dialog-heading"><div><span className="eyebrow">NOVO PAINEL</span><h2 id="new-dashboard-title">Criar painel</h2></div><button className="dialog-close" type="button" aria-label="Fechar" onClick={onClose}><Icon name="close" size={17} /></button></div>
         <label className="dialog-field"><span>Nome do painel</span><input autoFocus maxLength={100} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Ex.: Rede e conectividade" required /></label>
         <label className="dialog-field"><span>Tipo de painel</span><select value={type} onChange={(event) => setType(event.target.value)}><option value="general">Geral — indicadores e gráficos</option><option value="network">Rede — disponibilidade e tráfego</option><option value="topology">Mapa — hosts e gráficos organizáveis</option></select></label>
-        <p className="dialog-hint">{type === 'topology' ? 'Você pode criar vários mapas independentes. Cada um começa vazio e pode ter seus próprios equipamentos, ícones, enlaces e métricas.' : type === 'network' ? 'O painel começará vazio. Adicione cards UP/DOWN e gráficos de uma ou mais interfaces.' : 'O painel começará vazio e aceitará indicadores de valor e gráficos.'}</p>
+        <fieldset className="dialog-field visibility-field" aria-label="Visibilidade do painel">
+          <span>Visibilidade</span>
+          <div className="visibility-options" role="radiogroup">
+            <label><input type="radio" name="dashboard-visibility" checked={visibility === 'private'} onChange={() => setVisibility('private')} /><span><strong>Privado</strong><small>Somente você e os administradores veem e usam este painel.</small></span></label>
+            <label><input type="radio" name="dashboard-visibility" checked={visibility === 'public'} onChange={() => setVisibility('public')} /><span><strong>Público</strong><small>Todos os usuários autenticados veem este painel na lista de painéis.</small></span></label>
+          </div>
+        </fieldset>
+        <p className="dialog-hint">{type === 'topology' ? 'Você pode criar vários mapas independentes. Cada um começa vazio e pode ter seus próprios equipamentos, ícones, enlaces e métricas.' : type === 'network' ? 'O painel começará vazio. Adicione cards UP/DOWN e gráficos de uma ou mais interfaces.' : 'O painel começará vazio e aceitará indicadores de valor e gráficos.'} A visibilidade pode ser trocada a qualquer momento na biblioteca de painéis.</p>
         <div className="dialog-actions"><button className="dialog-cancel" type="button" onClick={onClose}>Cancelar</button><button className="dialog-submit" type="submit">Criar painel</button></div>
       </form>
     </div>
@@ -1093,7 +1140,28 @@ function DashboardCreateDialog({ onClose, onCreate }) {
 const ROLE_LABELS = {
   administrator: 'Administrator · acesso total',
   moderator: 'Moderador · adiciona e move',
-  view: 'Visualizador · painéis atribuídos',
+  view: 'Visualizador · painéis visíveis e próprios',
+}
+
+// Faixa de ajuste do controle de tamanho do modo apresentação (em %).
+const KIOSK_ZOOM_MIN = 90
+const KIOSK_ZOOM_MAX = 260
+const KIOSK_ZOOM_STEP = 10
+const KIOSK_ZOOM_STORAGE_KEY = 'nti-kiosk-zoom'
+
+// Faixa de ajuste do controle de tamanho da página fora do modo apresentação
+// (TV e telas largas): permite reduzir o zoom para caber mais cards por tela.
+const PAGE_ZOOM_MIN = 60
+const PAGE_ZOOM_MAX = 160
+const PAGE_ZOOM_STEP = 5
+const PAGE_ZOOM_STORAGE_KEY = 'nti-page-zoom'
+
+// Zoom padrão do modo apresentação por largura de viewport, em %. Espelha
+// os breakpoints do CSS (.kiosk-mode em App.css): 1.05 a partir de 2560px
+// e 0.9 nos demais casos (10% menor que o layout normal para caber mais).
+function autoKioskZoomPercent() {
+  if (window.matchMedia('(min-width: 2560px)').matches) return 105
+  return 90
 }
 
 function LoginScreen({ onLogin, loading, error }) {
@@ -1367,7 +1435,27 @@ function App() {
   const [alertPeriod, setAlertPeriod] = useState('all')
   const [kioskMode, setKioskMode] = useState(false)
   const [kioskPaused, setKioskPaused] = useState(false)
-  const [kioskMapHeight, setKioskMapHeight] = useState(65)
+  const [kioskMapHeight, setKioskMapHeight] = useState(78)
+  const [kioskZoom, setKioskZoom] = useState(() => {
+    const stored = Number(window.localStorage.getItem(KIOSK_ZOOM_STORAGE_KEY))
+    return Number.isFinite(stored) && stored >= KIOSK_ZOOM_MIN && stored <= KIOSK_ZOOM_MAX ? stored : null
+  })
+  const kioskZoomEffective = kioskZoom ?? autoKioskZoomPercent()
+  const changeKioskZoom = (delta) => {
+    const next = Math.min(KIOSK_ZOOM_MAX, Math.max(KIOSK_ZOOM_MIN, kioskZoomEffective + delta))
+    setKioskZoom(next)
+    window.localStorage.setItem(KIOSK_ZOOM_STORAGE_KEY, String(next))
+  }
+  const [pageZoom, setPageZoom] = useState(() => {
+    const stored = Number(window.localStorage.getItem(PAGE_ZOOM_STORAGE_KEY))
+    return Number.isFinite(stored) && stored >= PAGE_ZOOM_MIN && stored <= PAGE_ZOOM_MAX ? stored : null
+  })
+  const pageZoomEffective = pageZoom ?? 100
+  const changePageZoom = (delta) => {
+    const next = Math.min(PAGE_ZOOM_MAX, Math.max(PAGE_ZOOM_MIN, pageZoomEffective + delta))
+    setPageZoom(next)
+    window.localStorage.setItem(PAGE_ZOOM_STORAGE_KEY, String(next))
+  }
   const [floatingCamera, setFloatingCamera] = useState(null)
   const [floatingCameraPosition, setFloatingCameraPosition] = useState({ x: 24, y: 90 })
   const [floatingCameraWidth, setFloatingCameraWidth] = useState(640)
@@ -1377,6 +1465,11 @@ function App() {
   const [mapClipboard, setMapClipboard] = useState(null)
   const [widgetHistories, setWidgetHistories] = useState({})
   const [saveNotice, setSaveNotice] = useState(null)
+  const [backupBusy, setBackupBusy] = useState(false)
+  const [backupNotice, setBackupNotice] = useState('')
+  const [backupError, setBackupError] = useState('')
+  const [importSource, setImportSource] = useState(null)
+  const backupFileInputRef = useRef(null)
   const dashboardRef = useRef(dashboard)
   const floatingCameraRef = useRef(null)
   const cameraDragOffset = useRef(null)
@@ -1387,6 +1480,11 @@ function App() {
   const lastPersistedConfig = useRef(null)
   const isAdministrator = authUser?.role === 'administrator'
   const canEditDashboard = authUser?.role === 'administrator' || authUser?.role === 'moderator'
+  // Contas visualizadoras administram por completo (edição, organização e
+  // visibilidade) apenas o painel ativo quando o criaram.
+  const ownsThisDashboard = authUser?.role === 'view' && Boolean(layout?.ownerId) && layout?.ownerId === authUser?.id
+  const canEditThisDashboard = canEditDashboard || ownsThisDashboard
+  const canManageWidgets = isAdministrator || ownsThisDashboard
   const activeLayout = useMemo(() => page === 'connectivity'
     ? { ...EMPTY_CONNECTIVITY_LAYOUT, ...config?.connectivityLayout }
     : page === 'servers'
@@ -1536,7 +1634,7 @@ function App() {
       setLastUpdated(null)
       setAuthUser(payload.user)
       const nextRoute = payload.user.role === 'view'
-        ? payload.user.dashboardIds[0] ? `#/dashboard/${payload.user.dashboardIds[0]}` : '#/unauthorized'
+        ? payload.user.dashboardIds[0] ? `#/dashboard/${payload.user.dashboardIds[0]}` : '#/dashboards'
         : '#/overview'
       window.location.hash = nextRoute
     } catch (requestError) {
@@ -1670,7 +1768,24 @@ function App() {
           || dashboards.find((item) => item.id === payload.defaultDashboardId)
           || dashboards.find((item) => item.id === payload.activeDashboardId)
           || dashboards[0]
-        if (!active) throw new Error('Nenhum dashboard válido foi encontrado na configuração.')
+        if (!active) {
+          if (dashboards.length === 0 && authUser?.role === 'view') {
+            // Conta ainda sem painéis visíveis: entra na biblioteca vazia,
+            // onde é liberado o botão para criar o primeiro painel.
+            const emptyConfig = { ...payload, activeDashboardId: '' }
+            lastPersistedSnapshot.current = JSON.stringify(emptyConfig)
+            lastPersistedConfig.current = emptyConfig
+            setConfig(emptyConfig)
+            setConfigOwnerId(authUser.id)
+            setLayout(EMPTY_LAYOUT)
+            setConfigError('')
+            setLayoutLoaded(true)
+            if (window.location.hash === '#/dashboards') setPage('dashboards')
+            else window.location.hash = '#/dashboards'
+            return
+          }
+          throw new Error('Nenhum dashboard válido foi encontrado na configuração.')
+        }
         const loadedConfig = { ...payload, activeDashboardId: active.id }
         lastPersistedSnapshot.current = JSON.stringify(loadedConfig)
         lastPersistedConfig.current = loadedConfig
@@ -1698,8 +1813,93 @@ function App() {
     return () => controller.abort()
   }, [authUser, configReload])
 
+  async function exportDashboards() {
+    setBackupBusy(true)
+    setBackupError('')
+    setBackupNotice('')
+    try {
+      const response = await fetch('/api/backup/export')
+      const payload = await parseApiResponse(response)
+      if (!response.ok) throw new Error(payload.error || 'Não foi possível exportar os painéis.')
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+      const disposition = response.headers.get('Content-Disposition') || ''
+      const fileName = disposition.match(/filename="([^"]+)"/)?.[1] || `ntibix-paineis-${new Date().toISOString().slice(0, 10)}.json`
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = fileName
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+      setBackupNotice(`Arquivo ${fileName} gerado com ${payload.dashboardCount} painel(is). Use "Importar painéis" no novo ambiente para concluir a migração.`)
+    } catch (requestError) {
+      setBackupError(normalizeApiError(requestError, 'Não foi possível exportar os painéis.'))
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  function handleImportFileChosen(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => {
+      let parsed
+      try {
+        parsed = JSON.parse(String(reader.result))
+      } catch {
+        setImportSource(null)
+        setBackupError('O arquivo selecionado não é um JSON válido.')
+        return
+      }
+      if (!parsed || parsed.format !== 'ntibix-config'
+        || !parsed.config || !Array.isArray(parsed.config.dashboards) || parsed.config.dashboards.length === 0) {
+        setImportSource(null)
+        setBackupError('Arquivo inválido: selecione o JSON gerado pelo botão "Exportar painéis".')
+        return
+      }
+      setBackupError('')
+      setBackupNotice('')
+      setImportSource({ ...parsed, fileName: file.name })
+    }
+    reader.onerror = () => setBackupError('Não foi possível ler o arquivo selecionado.')
+    reader.readAsText(file)
+  }
+
+  async function confirmImport(mode) {
+    const source = importSource
+    setImportSource(null)
+    if (!source) return
+    setBackupBusy(true)
+    setBackupError('')
+    setBackupNotice('')
+    try {
+      const response = await fetch('/api/backup/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...source, mode }),
+      })
+      const payload = await parseApiResponse(response)
+      if (!response.ok) throw new Error(payload.error || 'Não foi possível importar os painéis.')
+      setBackupNotice(`Importação concluída: ${mode === 'replace' ? 'os painéis atuais foram substituídos' : 'os painéis foram mesclados com os atuais'} (${payload.dashboards} painel(is) no ambiente).`)
+      setConfig(null)
+      setConfigOwnerId(null)
+      setLayoutLoaded(false)
+      setConfigConflict(false)
+      setConfigError('')
+      setConfigLoading(true)
+      setConfigReload((revision) => revision + 1)
+    } catch (requestError) {
+      setBackupError(normalizeApiError(requestError, 'Não foi possível importar os painéis.'))
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
   useEffect(() => {
-    if (!authUser || authUser.role === 'view' || !layoutLoaded || !config || configOwnerId !== authUser.id) return undefined
+    if (!authUser || !layoutLoaded || !config || configOwnerId !== authUser.id) return undefined
     const revision = ++saveRevision.current
     const persistedConfig = {
       ...config,
@@ -1806,7 +2006,7 @@ function App() {
         if (nextPage !== 'dashboard' && nextPage !== 'dashboards') {
           window.location.hash = authUser.dashboardIds[0]
             ? `#/dashboard/${authUser.dashboardIds[0]}`
-            : '#/unauthorized?reason=no-dashboard'
+            : '#/dashboards'
           return
         }
       }
@@ -1819,7 +2019,7 @@ function App() {
         } else if (authUser.role === 'view') {
           window.location.hash = authUser.dashboardIds[0]
             ? `#/dashboard/${authUser.dashboardIds[0]}`
-            : '#/unauthorized?reason=no-dashboard'
+            : '#/dashboards'
         }
       }
     }
@@ -1830,17 +2030,17 @@ function App() {
   useEffect(() => {
     if (!authUser) return
     if (authUser.role === 'view' && !authUser.dashboardIds.length) {
-      if (!window.location.hash.includes('reason=no-dashboard')) window.location.hash = '#/unauthorized?reason=no-dashboard'
+      if (page !== 'dashboards') window.location.hash = '#/dashboards'
       return
     }
     if (page === 'login' || page === 'unauthorized') {
       window.location.hash = authUser.role === 'view'
-        ? `#/dashboard/${authUser.dashboardIds[0]}`
+        ? (authUser.dashboardIds[0] ? `#/dashboard/${authUser.dashboardIds[0]}` : '#/dashboards')
         : '#/overview'
       return
     }
     if (authUser.role === 'view' && !['dashboard', 'dashboards'].includes(page)) {
-      window.location.hash = `#/dashboard/${authUser.dashboardIds[0]}`
+      window.location.hash = authUser.dashboardIds[0] ? `#/dashboard/${authUser.dashboardIds[0]}` : '#/dashboards'
       return
     }
     if (page === 'users' && !isAdministrator) window.location.hash = '#/overview'
@@ -2088,13 +2288,15 @@ function App() {
     })
   }
 
-  const createDashboard = ({ title, type }) => {
+  const createDashboard = ({ title, type, visibility }) => {
     const next = {
       ...EMPTY_LAYOUT,
       id: `dashboard-${createId()}`,
       title,
       type,
       favorite: false,
+      visibility: visibility === 'public' ? 'public' : 'private',
+      ownerId: authUser?.id || null,
       sections: [],
       hiddenIcmp: [],
       hiddenServers: [],
@@ -2144,8 +2346,20 @@ function App() {
     if (layout.id === target.id) setLayout(renamed)
   }
 
+  const toggleDashboardVisibility = (target) => {
+    const nextVisibility = target.visibility === 'private' ? 'public' : 'private'
+    setConfig((current) => ({
+      ...current,
+      dashboards: current.dashboards.map((item) => item.id === target.id ? { ...item, visibility: nextVisibility } : item),
+    }))
+    if (layout?.id === target.id) setLayout((current) => ({ ...current, visibility: nextVisibility }))
+  }
+
   const deleteDashboard = (target) => {
-    if (config.dashboards.length <= 1) {
+    // O administrador vê a lista completa, então guarda o mínimo de painéis.
+    // As demais contas veem apenas os painéis visíveis; o servidor valida o
+    // mínimo real sobre a configuração completa.
+    if (isAdministrator && config.dashboards.length <= 1) {
       setConfigError('Mantenha pelo menos um painel.')
       return
     }
@@ -2543,10 +2757,10 @@ function App() {
           ? { '--map-size': `${mapSize}px`, width: '100%', height: '100%' }
           : { '--widget-height': widget.height || (widget.type === 'timeseries' ? 2 : 1) }}
         key={widget.id}
-        draggable={!isTopology && canEditDashboard}
-        onDragStart={!isTopology && canEditDashboard ? (event) => event.dataTransfer.setData('text/plain', widget.id) : undefined}
-        onDragOver={!isTopology && canEditDashboard ? (event) => event.preventDefault() : undefined}
-        onDrop={!isTopology && canEditDashboard ? (event) => {
+        draggable={!isTopology && canEditThisDashboard}
+        onDragStart={!isTopology && canEditThisDashboard ? (event) => event.dataTransfer.setData('text/plain', widget.id) : undefined}
+        onDragOver={!isTopology && canEditThisDashboard ? (event) => event.preventDefault() : undefined}
+        onDrop={!isTopology && canEditThisDashboard ? (event) => {
           event.preventDefault()
           const draggedId = event.dataTransfer.getData('text/plain')
           const fromIndex = layout.widgets.findIndex((item) => item.id === draggedId)
@@ -2560,21 +2774,21 @@ function App() {
         } : undefined}
       >
         <MetricWidget widget={{ ...widget, dashboardType: isTopology ? 'topology' : layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} />
-        {canEditDashboard && <div className={`widget-controls nodrag ${isAdministrator ? '' : 'moderator-controls'}`} role="group" aria-label={`Controles de ${widget.title}`}>
-          {isAdministrator && <><button type="button" onClick={() => configureWidget(widget)} aria-label={`Configurar ${widget.title}`} title="Configurar"><Icon name="edit" size={13} /></button><span className="widget-control-divider" /></>}
+        {canEditThisDashboard && <div className={`widget-controls nodrag ${canManageWidgets ? '' : 'moderator-controls'}`} role="group" aria-label={`Controles de ${widget.title}`}>
+          {canManageWidgets && <><button type="button" onClick={() => configureWidget(widget)} aria-label={`Configurar ${widget.title}`} title="Configurar"><Icon name="edit" size={13} /></button><span className="widget-control-divider" /></>}
           {!isTopology && <>
             <button type="button" onClick={() => moveWidget(widget.id, -1)} disabled={index === 0} aria-label={`Mover ${widget.title} para esquerda`} title="Mover para esquerda"><Icon name="chevron" size={14} className="chevron-left" /></button>
             <button type="button" onClick={() => moveWidget(widget.id, 1)} disabled={index === widgetCount - 1} aria-label={`Mover ${widget.title} para direita`} title="Mover para direita"><Icon name="chevron" size={14} /></button>
           </>}
-          {isAdministrator && <>
+          {canManageWidgets && <>
             <span className="widget-control-divider" />
             <button type="button" onClick={() => resizeWidget(widget.id, -1)} disabled={isTopology ? isMapHost ? mapSize <= 56 : mapCols <= 2 && mapRows <= 4 : (widget.width || 1) <= 1} aria-label={`Reduzir tamanho de ${widget.title}`} title={isMapHost ? 'Diminuir bloco' : 'Diminuir tamanho'}>−</button>
             <button type="button" onClick={() => resizeWidget(widget.id, 1)} disabled={isTopology ? isMapHost ? mapSize >= 480 : mapCols >= 24 && mapRows >= 24 : (widget.width || 1) >= 4} aria-label={`Aumentar tamanho de ${widget.title}`} title={isMapHost ? 'Aumentar bloco' : 'Aumentar tamanho'}>+</button>
             <button type="button" className="widget-remove-button" onClick={() => removeWidget(widget)} aria-label={`Remover ${widget.title}`} title="Remover"><Icon name="close" size={13} /></button>
           </>}
         </div>}
-        {isAdministrator && isTopology && widget.type !== 'availability' && <button className="widget-resize-handle nodrag" type="button" onPointerDown={(event) => resizeMapWidgetByDrag(event, widget)} aria-label={`Arraste para redimensionar ${widget.title}`} title="Arraste para redimensionar"><Icon name="grip" size={14} /></button>}
-        {isAdministrator && !isTopology && <button className="widget-resize-handle nodrag" type="button" onPointerDown={(event) => resizeWidgetByDrag(event, widget)} aria-label={`Arraste para redimensionar ${widget.title}`} title="Arraste para redimensionar"><Icon name="grip" size={14} /></button>}
+        {canManageWidgets && isTopology && widget.type !== 'availability' && <button className="widget-resize-handle nodrag" type="button" onPointerDown={(event) => resizeMapWidgetByDrag(event, widget)} aria-label={`Arraste para redimensionar ${widget.title}`} title="Arraste para redimensionar"><Icon name="grip" size={14} /></button>}
+        {canManageWidgets && !isTopology && <button className="widget-resize-handle nodrag" type="button" onPointerDown={(event) => resizeWidgetByDrag(event, widget)} aria-label={`Arraste para redimensionar ${widget.title}`} title="Arraste para redimensionar"><Icon name="grip" size={14} /></button>}
       </div>
     )
   }
@@ -2592,7 +2806,7 @@ function App() {
 
     return (
       <div className="topology-section-canvas">
-        {editMode && canEditDashboard && <p className="topology-map-hint">Clique em um bloco para editar o equipamento. Arraste para posicionar; crie enlaces arrastando de uma alça azul a outro equipamento. Selecione um enlace para configurar o tráfego em Mbps.</p>}
+        {editMode && canEditThisDashboard && <p className="topology-map-hint">Clique em um bloco para editar o equipamento. Arraste para posicionar; crie enlaces arrastando de uma alça azul a outro equipamento. Selecione um enlace para configurar o tráfego em Mbps.</p>}
         <Suspense fallback={<div className="topology-map-loading" role="status">Carregando mapa interativo...</div>}>
           <TopologyMap
             nodes={positions.map((widget, index) => ({
@@ -2601,7 +2815,7 @@ function App() {
               position: { x: widget.mapX, y: widget.mapY },
               style: { width: widget.width, height: widget.height },
               data: {
-                editable: canEditDashboard && editMode,
+                editable: canEditThisDashboard && editMode,
                 isHost: widget.type === 'availability',
                 availability: widget.type === 'availability'
                   ? getAvailabilityStatus(widgetHistories[`${widget.range || '1h'}:${(widget.itemIds || [widget.itemId])[0]}`]?.history?.points)
@@ -2612,7 +2826,7 @@ function App() {
             }))}
             connections={connections}
             connectionTraffic={connectionTraffic}
-            editable={canEditDashboard && editMode}
+            editable={canEditThisDashboard && editMode}
             height={`${height}px`}
             kioskMode={kioskMode}
             kioskMapHeight={kioskMapHeight}
@@ -2651,9 +2865,6 @@ function App() {
       ? <LoginScreen onLogin={handleLogin} loading={loginLoading} error={authError} />
       : <UnauthorizedScreen onLoginRoute={goToLogin} />
   }
-  if (authUser.role === 'view' && authUser.dashboardIds.length === 0) {
-    return <UnauthorizedScreen noAssignedDashboards onLogout={handleLogout} />
-  }
   if (!config || configOwnerId !== authUser.id) {
     return (
       <main className="login-screen">
@@ -2665,7 +2876,10 @@ function App() {
   }
 
   return (
-    <div className={`app-shell ${kioskMode ? 'kiosk-mode' : ''} ${sidebarHidden ? 'sidebar-hidden' : ''}`}>
+    <div
+      className={`app-shell ${kioskMode ? 'kiosk-mode' : ''} ${sidebarHidden ? 'sidebar-hidden' : ''}`}
+      style={kioskMode ? (kioskZoom != null ? { zoom: String(kioskZoom / 100) } : undefined) : (pageZoom != null ? { zoom: String(pageZoom / 100) } : undefined)}
+    >
       <div className="ambient ambient-one" />
       <div className="ambient ambient-two" />
       <aside className="sidebar">
@@ -2731,6 +2945,16 @@ function App() {
               </button>
             </div>
             {kioskMode && <button className="icon-button" type="button" onClick={() => setKioskPaused((value) => !value)} aria-label={kioskPaused ? 'Retomar rotação' : 'Pausar rotação'}>{kioskPaused ? '▶' : 'Ⅱ'}</button>}
+            {kioskMode && <div className="kiosk-zoom-control" role="group" aria-label="Tamanho da tela de apresentação">
+              <span>TAMANHO {kioskZoomEffective}%</span>
+              <button type="button" aria-label="Diminuir tamanho" title="Diminuir tamanho" onClick={() => changeKioskZoom(-KIOSK_ZOOM_STEP)} disabled={kioskZoomEffective <= KIOSK_ZOOM_MIN}>−</button>
+              <button type="button" aria-label="Aumentar tamanho" title="Aumentar tamanho" onClick={() => changeKioskZoom(KIOSK_ZOOM_STEP)} disabled={kioskZoomEffective >= KIOSK_ZOOM_MAX}>+</button>
+            </div>}
+            {!kioskMode && <div className="kiosk-zoom-control" role="group" aria-label="Tamanho da página">
+              <span>TAMANHO {pageZoomEffective}%</span>
+              <button type="button" aria-label="Diminuir tamanho" title="Diminuir tamanho" onClick={() => changePageZoom(-PAGE_ZOOM_STEP)} disabled={pageZoomEffective <= PAGE_ZOOM_MIN}>−</button>
+              <button type="button" aria-label="Aumentar tamanho" title="Aumentar tamanho" onClick={() => changePageZoom(PAGE_ZOOM_STEP)} disabled={pageZoomEffective >= PAGE_ZOOM_MAX}>+</button>
+            </div>}
             <span className="user-role-label">{ROLE_LABELS[authUser.role]?.split(' · ')[0]}</span>
             <button
               className="user-avatar"
@@ -2751,28 +2975,35 @@ function App() {
 
         <div className="dashboard-body">
           <section className="page-heading">
-            <div>
+            <div className="page-heading-copy">
               <div className="eyebrow"><span className="eyebrow-line" />CENTRO DE OPERAÇÕES · NTI</div>
               <h1>{headingTitle}<span>{page === 'overview' ? ' em tempo real.' : ''}</span></h1>
               <p>{headingDescription}</p>
             </div>
             <div className="heading-actions">
               <div className="refresh-chip"><Icon name="clock" size={15} /><span>{autoRefresh ? 'Atualização automática' : 'Atualização pausada'}</span><strong>{refreshSeconds >= 60 ? `${refreshSeconds / 60}min` : `${refreshSeconds}s`}</strong></div>
-              {page === 'dashboards' && isAdministrator && <button className="edit-panel-button" type="button" onClick={() => setDashboardCreateOpen(true)}><Icon name="plus" size={15} />Novo painel</button>}
-              {page === 'dashboard' && <button className="edit-panel-button" type="button" onClick={() => setWidgetDialog({})}><Icon name="plus" size={15} />{['network', 'topology'].includes(layout.type) ? 'Adicionar host ou gráfico' : 'Adicionar indicador'}</button>}
-              {page === 'dashboard' && layout.type === 'topology' && canEditDashboard && <>
+              {page === 'dashboards' && <>
+                <button className="edit-panel-button" type="button" onClick={() => setDashboardCreateOpen(true)}><Icon name="plus" size={15} />Novo painel</button>
+                {isAdministrator && <>
+                  <button className="edit-panel-button" type="button" onClick={exportDashboards} disabled={backupBusy} title="Baixa um JSON com todos os painéis, seções, indicadores, mapas e preferências para uso na migração"><Icon name="download" size={15} />Exportar painéis</button>
+                  <button className="edit-panel-button" type="button" onClick={() => backupFileInputRef.current?.click()} disabled={backupBusy} title="Importa um JSON exportado para migrar os painéis para este ambiente"><Icon name="upload" size={15} />Importar painéis</button>
+                  <input ref={backupFileInputRef} type="file" accept=".json,application/json" style={{ display: 'none' }} aria-label="Arquivo de painéis para importação" onChange={handleImportFileChosen} />
+                </>}
+              </>}
+              {page === 'dashboard' && canEditThisDashboard && <button className="edit-panel-button" type="button" onClick={() => setWidgetDialog({})}><Icon name="plus" size={15} />{['network', 'topology'].includes(layout.type) ? 'Adicionar host ou gráfico' : 'Adicionar indicador'}</button>}
+              {page === 'dashboard' && layout.type === 'topology' && canEditThisDashboard && <>
                 <button className="edit-panel-button" type="button" onClick={copyMap} disabled={!layout.widgets.length}>Copiar mapa</button>
                 {mapClipboard && <button className="edit-panel-button" type="button" onClick={pasteMap}>Colar mapa · {mapClipboard.widgets.length}</button>}
               </>}
               {(page === 'overview' || page === 'dashboard' || page === 'connectivity' || page === 'servers') && <>
-                {editMode && canEditDashboard && <button className="edit-panel-button" type="button" onClick={() => setSectionDialog({
+                {editMode && canEditThisDashboard && <button className="edit-panel-button" type="button" onClick={() => setSectionDialog({
                   mode: 'create',
                   title: '',
                   kind: page === 'servers' ? 'servers' : 'icmp',
                   connectivity: page === 'connectivity',
                   fixedKind: page === 'connectivity' || page === 'servers',
                 })}><Icon name="plus" size={15} />Nova seção</button>}
-                {canEditDashboard && <button className={`edit-panel-button ${editMode ? 'is-editing' : ''}`} type="button" onClick={() => setEditMode((value) => !value)}>
+                {canEditThisDashboard && <button className={`edit-panel-button ${editMode ? 'is-editing' : ''}`} type="button" onClick={() => setEditMode((value) => !value)}>
                   <Icon name={editMode ? 'check' : 'edit'} size={15} />{editMode ? 'Concluir' : 'Editar painel'}
                 </button>}
               </>}
@@ -2862,22 +3093,42 @@ function App() {
           {page === 'dashboards' && (
             <section className="content-section">
               <div className="section-title-row"><div className="section-title"><span className="section-icon network-icon"><Icon name="dashboard" size={17} /></span><div><h2>Biblioteca de painéis</h2><p>Painéis independentes com endereço e configurações persistentes</p></div></div><span className="section-counter">{config?.dashboards.length || 0} painéis</span></div>
+              {backupNotice && <p className="user-admin-notice" role="status">{backupNotice}</p>}
+              {backupError && <div className="error-banner" role="alert"><Icon name="alert" size={18} /><div><strong>Exportação/importação de painéis</strong><span>{backupError}</span></div><button type="button" onClick={() => setBackupError('')} aria-label="Fechar aviso"><Icon name="close" size={16} /></button></div>}
               <div className="dashboard-library">
-                {config?.dashboards.map((item) => <article className="dashboard-tile" key={item.id}>
+                {config?.dashboards.map((item) => {
+                  const ownedByMe = Boolean(item.ownerId) && item.ownerId === authUser?.id
+                  const manageable = isAdministrator || ownedByMe
+                  return <article className="dashboard-tile" key={item.id}>
                   <div className="dashboard-tile-icon"><Icon name="dashboard" size={21} /></div>
-                  <div className="dashboard-tile-copy"><span>{item.type === 'topology' ? 'Mapa · ' : item.type === 'network' ? 'Rede · ' : ''}{item.widgets.length} indicadores · {item.sections.length} seções{item.id === config.defaultDashboardId ? ' · Inicial' : ''}</span><h3>{item.title}</h3><small>Endereço: #/dashboard/{item.id}</small></div>
+                  <div className="dashboard-tile-copy"><span>{item.type === 'topology' ? 'Mapa · ' : item.type === 'network' ? 'Rede · ' : ''}{item.widgets.length} indicadores · {item.sections.length} seções{item.id === config.defaultDashboardId ? ' · Inicial' : ''}</span><h3>{item.title}</h3><small>Endereço: #/dashboard/{item.id}</small>
+                    <span className={`visibility-badge ${item.visibility === 'private' ? 'visibility-private' : 'visibility-public'}`} title={item.visibility === 'private' ? 'Somente você e os administradores veem este painel' : 'Todos os usuários autenticados veem este painel'}>
+                      <Icon name={item.visibility === 'private' ? 'lock' : 'globe'} size={11} />
+                      {item.visibility === 'private' ? 'Privado' : 'Público'}{ownedByMe && !isAdministrator ? ' · Seu painel' : ''}
+                    </span>
+                  </div>
                   <div className="dashboard-tile-actions">
                     <a className="edit-panel-button" href={`#/dashboard/${item.id}`}>Abrir</a>
+                    {manageable && <button className={`section-action ${item.visibility === 'private' ? '' : 'is-public'}`} type="button" title={item.visibility === 'private' ? 'Tornar público: todos os usuários passam a ver este painel' : 'Tornar privado: só você e os administradores continuam a ver'} aria-label={item.visibility === 'private' ? `Tornar ${item.title} público` : `Tornar ${item.title} privado`} aria-pressed={item.visibility === 'public'} onClick={() => toggleDashboardVisibility(item)}><Icon name={item.visibility === 'private' ? 'globe' : 'lock'} size={13} /></button>}
+                    {manageable && <button className="section-action" type="button" aria-label="Renomear painel" onClick={() => renameDashboard(item)}><Icon name="edit" size={13} /></button>}
+                    {manageable && <button className="section-action" type="button" aria-label="Duplicar painel" onClick={() => duplicateDashboard(item)}><Icon name="plus" size={13} /></button>}
+                    {manageable && <button className="section-action section-delete" type="button" aria-label="Excluir painel" onClick={() => deleteDashboard(item)}><Icon name="trash" size={13} /></button>}
                     {isAdministrator && <>
                       <button className={`section-action ${item.favorite ? 'is-favorite' : ''}`} type="button" title={item.favorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'} aria-label={item.favorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'} aria-pressed={item.favorite} onClick={() => toggleFavorite(item)}>★</button>
                       <button className={`section-action ${item.id === config.defaultDashboardId ? 'is-favorite' : ''}`} type="button" title={item.id === config.defaultDashboardId ? 'Painel inicial' : 'Definir como painel inicial'} aria-label={item.id === config.defaultDashboardId ? 'Painel inicial selecionado' : 'Definir como painel inicial'} aria-pressed={item.id === config.defaultDashboardId} disabled={item.id === config.defaultDashboardId} onClick={() => setDefaultDashboard(item)}><Icon name="home" size={13} /></button>
-                      <button className="section-action" type="button" aria-label="Renomear painel" onClick={() => renameDashboard(item)}><Icon name="edit" size={13} /></button>
-                      <button className="section-action" type="button" aria-label="Duplicar painel" onClick={() => duplicateDashboard(item)}><Icon name="plus" size={13} /></button>
-                      <button className="section-action section-delete" type="button" aria-label="Excluir painel" onClick={() => deleteDashboard(item)}><Icon name="trash" size={13} /></button>
                     </>}
                   </div>
-                </article>)}
+                </article>
+                })}
               </div>
+              {!config?.dashboards.length && (
+                <div className="blank-dashboard">
+                  <span className="blank-dashboard-icon"><Icon name="dashboard" size={23} /></span>
+                  <h2>Nenhum painel por aqui</h2>
+                  <p>Crie o seu painel (privado ou público) ou peça a um administrador para tornar um painel público.</p>
+                  <button className="edit-panel-button" type="button" onClick={() => setDashboardCreateOpen(true)}><Icon name="plus" size={15} />Criar painel</button>
+                </div>
+              )}
             </section>
           )}
 
@@ -2939,8 +3190,10 @@ function App() {
               <h2>Seu painel está vazio</h2>
               <p>{layout.type === 'topology' ? 'Adicione hosts, gráficos e câmeras. Conecte-os arrastando de uma alça a outro bloco.' : 'Adicione as seções e os indicadores que deseja acompanhar.'}</p>
               <div>
-                {layout.type !== 'topology' && <button className="edit-panel-button" type="button" onClick={() => setSectionDialog({ mode: 'create', title: '', kind: 'icmp' })}><Icon name="plus" size={15} />Adicionar seção</button>}
-                <button className="edit-panel-button" type="button" onClick={() => setWidgetDialog({})}><Icon name="plus" size={15} />{layout.type === 'topology' ? 'Adicionar host ou gráfico' : 'Adicionar indicador'}</button>
+                {canEditThisDashboard && <>
+                  {layout.type !== 'topology' && <button className="edit-panel-button" type="button" onClick={() => setSectionDialog({ mode: 'create', title: '', kind: 'icmp' })}><Icon name="plus" size={15} />Adicionar seção</button>}
+                  <button className="edit-panel-button" type="button" onClick={() => setWidgetDialog({})}><Icon name="plus" size={15} />{layout.type === 'topology' ? 'Adicionar host ou gráfico' : 'Adicionar indicador'}</button>
+                </>}
               </div>
             </section>
           )}
@@ -3004,8 +3257,8 @@ function App() {
                       <button type="button" aria-label="Diminuir altura do mapa" title="Diminuir altura" onClick={() => setKioskMapHeight((height) => Math.max(35, height - 10))} disabled={kioskMapHeight <= 35}>−</button>
                       <button type="button" aria-label="Aumentar altura do mapa" title="Aumentar altura" onClick={() => setKioskMapHeight((height) => Math.min(90, height + 10))} disabled={kioskMapHeight >= 90}>+</button>
                     </div>}
-                    {editMode && canEditDashboard && <button className="edit-panel-button consumption-add-button" type="button" onClick={() => setWidgetDialog({ sectionId: section.id, sectionKind: section.kind })}><Icon name="plus" size={14} />{isConsumptionSection ? 'Adicionar indicador' : isTopologySection ? 'Adicionar equipamento' : 'Adicionar câmera'}</button>}
-                    {editMode && isAdministrator && !isVirtualServerSection && !isUpsSection && <>
+                    {editMode && canEditThisDashboard && <button className="edit-panel-button consumption-add-button" type="button" onClick={() => setWidgetDialog({ sectionId: section.id, sectionKind: section.kind })}><Icon name="plus" size={14} />{isConsumptionSection ? 'Adicionar indicador' : isTopologySection ? 'Adicionar equipamento' : 'Adicionar câmera'}</button>}
+                    {editMode && canManageWidgets && !isVirtualServerSection && !isUpsSection && <>
                       <button className="section-action" type="button" aria-label={`Renomear ${section.title}`} onClick={() => setSectionDialog({ mode: 'rename', id: section.id, title: section.title, kind: section.kind })}><Icon name="edit" size={13} /></button>
                       <button className="section-action section-delete" type="button" aria-label={`Excluir ${section.title}`} onClick={() => handleDeleteSection(section)}><Icon name="trash" size={13} /></button>
                     </>}
@@ -3032,11 +3285,11 @@ function App() {
                       {sectionWidgets.map((widget, index) => (
                         <div className={`custom-widget-wrap widget-width-${widget.width || 1}`} style={{ '--widget-height': widget.height || 2 }} key={widget.id}>
                           <MetricWidget widget={{ ...widget, dashboardType: layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} />
-                          {canEditDashboard && <div className={`widget-controls ${isAdministrator ? '' : 'moderator-controls'}`} role="group" aria-label={`Controles de ${widget.title}`}>
+                          {canEditThisDashboard && <div className={`widget-controls ${canManageWidgets ? '' : 'moderator-controls'}`} role="group" aria-label={`Controles de ${widget.title}`}>
                             {isAdministrator && <><button type="button" onClick={() => configureWidget(widget)} aria-label={`Configurar ${widget.title}`} title="Configurar"><Icon name="edit" size={13} /></button><span className="widget-control-divider" /></>}
                             <button type="button" onClick={() => moveWidget(widget.id, -1)} disabled={index === 0} aria-label={`Mover ${widget.title} para esquerda`} title="Mover para esquerda"><Icon name="chevron" size={14} className="chevron-left" /></button>
                             <button type="button" onClick={() => moveWidget(widget.id, 1)} disabled={index === sectionWidgets.length - 1} aria-label={`Mover ${widget.title} para direita`} title="Mover para direita"><Icon name="chevron" size={14} /></button>
-                            {isAdministrator && <><span className="widget-control-divider" /><button type="button" className="widget-remove-button" onClick={() => setConfirmation({
+                            {canManageWidgets && <><span className="widget-control-divider" /><button type="button" className="widget-remove-button" onClick={() => setConfirmation({
                               title: 'Excluir indicador?',
                               message: `O indicador "${widget.title}" será removido deste painel. Esta ação não pode ser desfeita.`,
                               onConfirm: () => setLayout((current) => ({
@@ -3046,7 +3299,7 @@ function App() {
                               })),
                             })} aria-label={`Remover ${widget.title}`} title="Remover"><Icon name="close" size={13} /></button></>}
                           </div>}
-                          {isAdministrator && <button className="widget-resize-handle" type="button" onPointerDown={(event) => resizeWidgetByDrag(event, widget)} aria-label={`Arraste para redimensionar ${widget.title}`} title="Arraste para redimensionar"><Icon name="grip" size={14} /></button>}
+                          {canManageWidgets && <button className="widget-resize-handle" type="button" onPointerDown={(event) => resizeWidgetByDrag(event, widget)} aria-label={`Arraste para redimensionar ${widget.title}`} title="Arraste para redimensionar"><Icon name="grip" size={14} /></button>}
                         </div>
                       ))}
                     </div>
@@ -3059,14 +3312,15 @@ function App() {
                   )
                 ) : sectionCards.length ? (
                   <div
-                    className={`${isIcmp ? 'icmp-grid' : 'server-grid'} ${editMode ? 'grid-editing' : ''}`}
+                    className={`${isIcmp ? 'icmp-grid' : 'server-grid'} ${editMode ? 'grid-editing' : ''} ${isIcmp && section.id === 'applications' ? 'icmp-grid-single-row' : ''}`}
+                    style={isIcmp && section.id === 'applications' ? { '--single-row-cols': sectionCards.length } : undefined}
                     onDragOver={(event) => { if (editMode) event.preventDefault() }}
                     onDrop={(event) => handleDrop(event, section, null)}
                   >
                     {sectionCards.map((item) => (
                       isIcmp
-                        ? <IcmpCard key={item.host_name} host={item} alerts={alertsByHost.get(item.host_name)} size={activeLayout.cardSizes[`icmp:${item.host_name}`]} onResize={resizeHostCardByDrag} editMode={editMode} canDelete={isAdministrator} onRemove={handleRemoveCard} onDragStart={(event, _kind, name) => handleDragStart(event, section, name)} onDragOver={(event) => { if (editMode) event.preventDefault() }} onDrop={(event, _kind, name) => handleDrop(event, section, name)} />
-                        : <ServerCard key={item.host_name} server={item} alerts={alertsByHost.get(item.host_name)} diskWarningPct={config?.alertRules.diskWarningPct ?? 80} diskCriticalPct={config?.alertRules.diskCriticalPct ?? 90} size={activeLayout.cardSizes[`servers:${item.host_name}`]} onResize={resizeHostCardByDrag} editMode={editMode} canDelete={isAdministrator} onRemove={handleRemoveCard} onDragStart={(event, _kind, name) => handleDragStart(event, section, name)} onDragOver={(event) => { if (editMode) event.preventDefault() }} onDrop={(event, _kind, name) => handleDrop(event, section, name)} />
+                        ? <IcmpCard key={item.host_name} host={item} alerts={alertsByHost.get(item.host_name)} size={activeLayout.cardSizes[`icmp:${item.host_name}`]} onResize={resizeHostCardByDrag} editMode={editMode} canDelete={canManageWidgets} onRemove={handleRemoveCard} onDragStart={(event, _kind, name) => handleDragStart(event, section, name)} onDragOver={(event) => { if (editMode) event.preventDefault() }} onDrop={(event, _kind, name) => handleDrop(event, section, name)} />
+                        : <ServerCard key={item.host_name} server={item} alerts={alertsByHost.get(item.host_name)} diskWarningPct={config?.alertRules.diskWarningPct ?? 80} diskCriticalPct={config?.alertRules.diskCriticalPct ?? 90} size={activeLayout.cardSizes[`servers:${item.host_name}`]} onResize={resizeHostCardByDrag} editMode={editMode} canDelete={canManageWidgets} onRemove={handleRemoveCard} onDragStart={(event, _kind, name) => handleDragStart(event, section, name)} onDragOver={(event) => { if (editMode) event.preventDefault() }} onDrop={(event, _kind, name) => handleDrop(event, section, name)} />
                     ))}
                   </div>
                 ) : (
@@ -3077,9 +3331,9 @@ function App() {
                     {sectionWidgets.map((widget) => (
                       <div className={`custom-widget-wrap widget-width-${widget.width || 2}`} style={{ '--widget-height': widget.height || 3 }} key={widget.id}>
                         <MetricWidget widget={{ ...widget, dashboardType: layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} />
-                        {canEditDashboard && <div className="widget-controls" role="group" aria-label={`Controles de ${widget.title}`}>
-                          {isAdministrator && <><button type="button" onClick={() => configureWidget(widget)} aria-label={`Configurar ${widget.title}`} title="Configurar"><Icon name="edit" size={13} /></button><span className="widget-control-divider" /></>}
-                          {isAdministrator && <>
+                        {canEditThisDashboard && <div className="widget-controls" role="group" aria-label={`Controles de ${widget.title}`}>
+                          {canManageWidgets && <><button type="button" onClick={() => configureWidget(widget)} aria-label={`Configurar ${widget.title}`} title="Configurar"><Icon name="edit" size={13} /></button><span className="widget-control-divider" /></>}
+                          {canManageWidgets && <>
                             <button type="button" onClick={() => resizeWidget(widget.id, -1)} disabled={(widget.width || 2) <= 1} aria-label={`Reduzir tamanho de ${widget.title}`} title="Diminuir tamanho">−</button>
                             <button type="button" onClick={() => resizeWidget(widget.id, 1)} disabled={(widget.width || 2) >= 4} aria-label={`Aumentar tamanho de ${widget.title}`} title="Aumentar tamanho">+</button>
                             <button type="button" className="widget-remove-button" onClick={() => removeWidget(widget)} aria-label={`Remover ${widget.title}`} title="Remover"><Icon name="close" size={13} /></button>
@@ -3173,7 +3427,7 @@ function App() {
         </div>
       )}
       {sectionDialog && <SectionDialog dialog={sectionDialog} onClose={() => setSectionDialog(null)} onSave={handleSaveSection} />}
-      {dashboardCreateOpen && <DashboardCreateDialog onClose={() => setDashboardCreateOpen(false)} onCreate={createDashboard} />}
+      {dashboardCreateOpen && <DashboardCreateDialog onClose={() => setDashboardCreateOpen(false)} onCreate={createDashboard} defaultVisibility={authUser?.role === 'view' ? 'private' : 'public'} />}
       {widgetDialog && <WidgetDialog
         onClose={() => setWidgetDialog(null)}
         onSave={saveWidget}
@@ -3207,6 +3461,7 @@ function App() {
         setConfirmation(null)
         action()
       }} />}
+      {importSource && <ImportDialog source={importSource} busy={backupBusy} onCancel={() => setImportSource(null)} onImport={confirmImport} />}
     </div>
   )
 }

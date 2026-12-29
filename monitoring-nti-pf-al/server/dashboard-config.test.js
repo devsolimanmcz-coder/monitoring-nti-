@@ -531,3 +531,23 @@ test('starts servers without sections and persists manually configured sections'
   assert.deepEqual(saved.serverLayout.assignments, { SERVER01: 'database-servers' })
   assert.deepEqual(saved.serverLayout.cardSizes, { 'servers:SERVER01': { width: 3, height: 5 } })
 })
+
+test('normalizes panel visibility and ownership', async () => {
+  const config = structuredClone(DEFAULT_DASHBOARD_CONFIG)
+  config.dashboards[0].visibility = 'private'
+  config.dashboards[0].ownerId = 'viewer-abc'
+  const saved = await saveDashboardConfig(config)
+  assert.equal(saved.dashboards[0].visibility, 'private')
+  assert.equal(saved.dashboards[0].ownerId, 'viewer-abc')
+
+  const restored = await saveDashboardConfig(structuredClone(saved))
+  assert.equal(restored.dashboards[0].visibility, 'private')
+  assert.equal(restored.dashboards[0].ownerId, 'viewer-abc')
+
+  const invalid = structuredClone(DEFAULT_DASHBOARD_CONFIG)
+  invalid.dashboards[0].visibility = 'wide-open'
+  invalid.dashboards[0].ownerId = 12345
+  const normalized = await saveDashboardConfig(invalid)
+  assert.equal(normalized.dashboards[0].visibility, 'public')
+  assert.equal(normalized.dashboards[0].ownerId, null)
+})

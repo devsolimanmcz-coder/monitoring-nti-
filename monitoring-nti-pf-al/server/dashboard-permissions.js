@@ -1,3 +1,32 @@
+// Contas do grupo visualizador podem criar e editar somente os painéis que
+// criaram (ownerId próprio); as demais alterações de configuração são bloqueadas.
+export function assertViewerOwnDashboardsUpdate(user, persisted, incoming) {
+  const currentById = new Map(persisted.dashboards.map((item) => [item.id, item]))
+  for (const next of incoming.dashboards) {
+    const current = currentById.get(next.id)
+    const owned = next.ownerId === user.id
+    if (!current) {
+      if (!owned) throw new Error('Visualizadores só podem criar painéis próprios.')
+    } else if (current.ownerId !== user.id) {
+      if (JSON.stringify(current) !== JSON.stringify(next)) {
+        throw new Error('Visualizadores só podem editar os painéis criados por eles.')
+      }
+    } else if (!owned) {
+      throw new Error('Visualizadores não podem alterar a propriedade ou o alcance dos próprios painéis para outra conta.')
+    }
+  }
+  for (const current of persisted.dashboards) {
+    if (current.ownerId !== user.id && !incoming.dashboards.some((item) => item.id === current.id)) {
+      throw new Error('Visualizadores só podem excluir os painéis criados por eles.')
+    }
+  }
+  for (const key of ['connectivityLayout', 'serverLayout', 'preferences', 'alertRules', 'defaultDashboardId']) {
+    if (JSON.stringify(persisted[key]) !== JSON.stringify(incoming[key])) {
+      throw new Error('Visualizadores não podem alterar as configurações globais.')
+    }
+  }
+}
+
 export function assertModeratorConfigUpdate(persisted, incoming) {
   const currentConnectivity = persisted.connectivityLayout
   const nextConnectivity = incoming.connectivityLayout
@@ -41,6 +70,9 @@ export function assertModeratorConfigUpdate(persisted, incoming) {
     const current = currentDashboards.get(next.id)
     if (next.title !== current.title || next.type !== current.type || next.favorite !== current.favorite) {
       throw new Error('Moderadores não podem renomear nem excluir painéis.')
+    }
+    if (next.visibility !== current.visibility || next.ownerId !== current.ownerId) {
+      throw new Error('Moderadores não podem alterar a visibilidade nem a propriedade dos painéis.')
     }
     const currentSections = new Map(current.sections.map((section) => [section.id, section]))
     if (next.sections.length < currentSections.size

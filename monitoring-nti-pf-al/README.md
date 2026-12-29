@@ -11,13 +11,22 @@ usuário e a senha são informados no terminal e a senha não é exibida durante
 digitação. As senhas são armazenadas como hashes scrypt; os usuários e as sessões
 nunca são compartilhados com o banco do Zabbix.
 
-Entre pela rota `#/login`. Administradores têm acesso total e gerenciam contas;
-moderadores podem adicionar indicadores e seções e mover cards, mas não podem
-excluir nem editar conteúdo existente ou configurações globais; visualizadores
-acessam somente os painéis atribuídos pelo administrador. O acesso à API também
-é protegido por sessão, não apenas pela interface. As sessões expiram após
-oito horas e continuam válidas após reinicializações do servidor. O arquivo
-local `data/sessions.json` contém apenas hashes dos tokens das sessões ativas.
+Entre pela rota `#/login`. Administradores têm acesso total e gerenciam
+contas; moderadores podem adicionar indicadores e seções e mover cards, mas não
+podem excluir nem editar conteúdo existente, configurações globais,
+proprietário ou visibilidade dos painéis; visualizadores acessam os painéis
+públicos, os seus próprios e os atribuídos pelo administrador, e podem criar,
+editar e excluir os painéis que criaram. O acesso à API também é protegido por
+sessão, não apenas pela interface. As sessões expiram após oito horas e
+continuam válidas após reinicializações do servidor. O arquivo local
+`data/sessions.json` contém apenas hashes dos tokens das sessões ativas.
+
+Cada painel tem visibilidade **Público** (todos os usuários autenticados o
+veem) ou **Privado** (somente o criador, o administrador e os usuários que o
+administrador atribuir). O dono do painel e o administrador podem alternar a
+visibilidade a qualquer momento pelo botão de cadeado/globo na biblioteca de
+painéis; a atribuição legada `dashboardIds` por usuário continua valendo como
+permissão adicional sobre painéis privados.
 
 ## Requisitos
 
@@ -178,6 +187,31 @@ configure um item numérico de interface do Zabbix (taxas em bits/s ou bytes/s,
 ou um contador de bytes). O mapa consulta o histórico recente e apresenta o
 tráfego convertido para Mbps; contadores são calculados pela variação entre as
 coletas. A leitura é atualizada conforme o intervalo de atualização do painel.
+
+Na biblioteca de painéis (`#/dashboards`), o botão **Novo painel** está
+disponível para todos os grupos. O diálogo de criação permite escolher a
+visibilidade inicial (público ou privado); para visualizadores a criação é
+sempre privada. A biblioteca exibe o selo **Público** ou **Privado · Seu
+painel** em cada cartão, e contas sem nenhum painel visível veem um estado
+vazio com o botão **Criar painel**.
+
+## Backup e migração de painéis
+
+Na página **Painéis**, o administrador pode baixar **Exportar painéis**: um
+arquivo JSON (nome `ntibix-paineis-AAAA-MM-DD.json`) com todos os painéis,
+seções, indicadores, mapas, preferências e regras de alerta. No novo ambiente,
+**Importar painéis** aceita esse arquivo em dois modos:
+
+- **Mesclar com os atuais** — atualiza os painéis com o mesmo identificador,
+  adiciona os novos e mantém os demais;
+- **Substituir tudo** — aplica o arquivo exatamente como foi exportado.
+
+A importação passa pela mesma validação de salvamento da interface (painéis,
+seções, indicadores e conexões) e, se um painel do arquivo for inválido, nada
+é gravado. As contas de usuário não fazem parte do arquivo: no novo ambiente,
+crie o administrador com `npm run create-admin` antes de importar. A API expõe
+as ações em `GET /api/backup/export` e `POST /api/backup/import`, liberadas
+somente para administradores com sessão ativa.
 
 A configuração dos painéis, as contas e as sessões ficam no banco próprio
 `monitoring_nti`, separado do banco de métricas do Zabbix. Senhas continuam

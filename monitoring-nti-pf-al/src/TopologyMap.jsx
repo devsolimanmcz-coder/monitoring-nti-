@@ -162,7 +162,7 @@ export default function TopologyMap({
         edgeStyle: connection.edgeStyle || 'smoothstep',
         trafficLabels,
       },
-      labelStyle: { fill: '#eaf7ff', fontSize: 12, fontWeight: 700 },
+      labelStyle: { fill: '#eaf7ff', fontSize: 15, fontWeight: 700 },
       labelBgStyle: { fill: '#0b1724', fillOpacity: 0.94 },
       labelBgPadding: [8, 4],
       labelBgBorderRadius: 6,

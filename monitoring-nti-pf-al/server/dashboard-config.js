@@ -19,6 +19,8 @@ const defaultDashboard = () => ({
   id: 'main',
   title: 'Monitoramento de infraestrutura',
   favorite: true,
+  visibility: 'public',
+  ownerId: null,
   sections: defaultSections.map((section) => ({ ...section })),
   hiddenIcmp: [],
   hiddenServers: [],
@@ -373,6 +375,10 @@ function normalizeDashboard(dashboard) {
     title: dashboard.title.trim().replace(/^Novo dashboard (\d+)$/i, 'Novo painel $1').slice(0, 100),
     type: dashboardType,
     favorite: Boolean(dashboard.favorite),
+    visibility: dashboard.visibility === 'private' ? 'private' : 'public',
+    ownerId: typeof dashboard.ownerId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(dashboard.ownerId)
+      ? dashboard.ownerId
+      : null,
     sections,
     hiddenIcmp: normalizeNames(dashboard.hiddenIcmp, 'hiddenIcmp'),
     hiddenServers: normalizeNames(dashboard.hiddenServers, 'hiddenServers'),
@@ -457,13 +463,17 @@ function normalizeServerLayout(layout = {}) {
   }
 }
 
-function normalizeConfig(value) {
+function normalizeConfig(value, { allowEmptyDashboards = false } = {}) {
   if (!value || typeof value !== 'object') throw new Error('Configuração inválida.')
   const legacyDashboard = Array.isArray(value.sections)
     ? { ...defaultDashboard(), ...value, id: 'main', title: 'Monitoramento de infraestrutura', widgets: [] }
     : null
   const dashboardsInput = Array.isArray(value.dashboards) ? value.dashboards : [legacyDashboard || defaultDashboard()]
-  if (dashboardsInput.length < 1) throw new Error('É necessário manter ao menos um painel.')
+  // Contas não-administradoras enviam apenas os painéis visíveis; quando o
+  // conjunto visível fica vazio (ex.: último painel próprio excluído) o
+  // payload chega sem painéis. A regra mínima vale para o estado final
+  // mesclado, não para a visão filtrada.
+  if (!allowEmptyDashboards && dashboardsInput.length < 1) throw new Error('É necessário manter ao menos um painel.')
   const dashboards = dashboardsInput.map(normalizeDashboard)
   const ids = new Set()
   for (const dashboard of dashboards) {
@@ -492,8 +502,18 @@ function normalizeConfig(value) {
     throw new Error('O limite crítico de latência não pode ser menor que o limite de aviso.')
   }
 
-  const activeDashboardId = ids.has(value.activeDashboardId) ? value.activeDashboardId : dashboards[0].id
-  const defaultDashboardId = ids.has(value.defaultDashboardId) ? value.defaultDashboardId : dashboards[0].id
+  // Em visões filtradas (allowEmptyDashboards) as referências de painel
+  // inicial/ativo podem não resolver para nenhum painel visível (ou podem
+  // apontar para painéis invisíveis); manter os valores enviados evita que
+  // o merge 3-way interprete a reescrita local como alteração concorrente.
+  // O estado final persistido sempre passa por uma normalização estrita.
+  const keepUnresolvedReferences = allowEmptyDashboards
+  const activeDashboardId = keepUnresolvedReferences || ids.has(value.activeDashboardId)
+    ? value.activeDashboardId
+    : (dashboards[0]?.id ?? '')
+  const defaultDashboardId = keepUnresolvedReferences || ids.has(value.defaultDashboardId)
+    ? value.defaultDashboardId
+    : (dashboards[0]?.id ?? '')
   const dashboardIds = Array.isArray(kiosk.dashboardIds)
     ? [...new Set(kiosk.dashboardIds.filter((id) => ids.has(id)))]
     : []
@@ -666,9 +686,11 @@ function mergeConfigValue(current, incoming, base, label) {
 
 export function mergeDashboardConfig(currentValue, incomingValue, baseValue) {
   const current = normalizeConfig(currentValue)
-  const incoming = normalizeConfig(incomingValue)
+  // Visões filtradas (viewer/moderator) podem chegar sem painéis; a regra
+  // mínima é aplicada apenas ao estado final, no normalizeConfig do merged.
+  const incoming = normalizeConfig(incomingValue, { allowEmptyDashboards: true })
   if (!baseValue) throw conflict('A tela não enviou a versão base da configuração. Recarregue o painel antes de salvar.')
-  const base = normalizeConfig(baseValue)
+  const base = normalizeConfig(baseValue, { allowEmptyDashboards: true })
 
   const merged = { ...current }
   for (const key of Object.keys(current)) {
@@ -685,6 +707,18 @@ export function mergeDashboardConfig(currentValue, incomingValue, baseValue) {
   merged.alertEvents = current.alertEvents
   merged.conditions = current.conditions
   return normalizeConfig(merged)
+}
+
+// Export/import para migração: em "merge" os painéis do arquivo são aplicados
+// por identificador (atualiza existentes e adiciona novos, mantendo os demais);
+// em "replace" o arquivo substitui toda a configuração exportada.
+export function mergeImportedConfig(currentValue, incomingValue, mode) {
+  const current = normalizeConfig(currentValue)
+  const incoming = normalizeConfig(incomingValue)
+  if (mode === 'replace') return incoming
+  const merged = new Map(current.dashboards.map((item) => [item.id, item]))
+  for (const dashboard of incoming.dashboards) merged.set(dashboard.id, dashboard)
+  return normalizeConfig({ ...current, dashboards: [...merged.values()] })
 }
 
 export function updateDashboardConfig(updater) {
