@@ -172,6 +172,7 @@ function Icon({ name, size = 18, ...props }) {
     upload: <><path d="M12 14V3" /><path d="m7 7 5-5 5 5" /><path d="M4 21h16" /></>,
     lock: <><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></>,
     globe: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18" /></>,
+    save: <><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z" /><path d="M17 21v-8H7v8M7 3v5h8" /></>,
   }
 
   return (
@@ -286,10 +287,11 @@ function alertEventLabel(action) {
 }
 
 function IcmpCard({ host, alerts = [], editMode, canDelete, onRemove, onDragStart, onDragOver, onDrop, size, onResize }) {
+  const isOffline = host.status_text === 'OFFLINE'
   const alertTooltip = alerts.map((alert) => `${alert.severity === 'critical' ? 'Crítico' : 'Aviso'}: ${alert.description}`).join('\n')
   return (
     <article
-      className={`icmp-card grid-resizable-card card-width-${size?.width || 1} ${editMode ? 'card-editable' : ''}`}
+      className={`icmp-card grid-resizable-card card-width-${size?.width || 1} ${isOffline ? 'is-offline' : ''} ${editMode ? 'card-editable' : ''}`}
       style={{ '--card-width': size?.width || 1, '--card-height': size?.height || 1 }}
       title={alertTooltip || undefined}
       draggable={editMode}
@@ -298,7 +300,7 @@ function IcmpCard({ host, alerts = [], editMode, canDelete, onRemove, onDragStar
       onDrop={(event) => onDrop(event, 'icmp', host.host_name)}
     >
       {editMode && canDelete && <button className="card-remove" type="button" aria-label={`Remover ${host.host_name}`} onClick={() => onRemove('icmp', host.host_name)}><Icon name="close" size={13} /></button>}
-      {editMode && canDelete && <button className="widget-resize-handle card-resize-handle" type="button" onPointerDown={(event) => onResize(event, 'icmp', host.host_name)} aria-label={`Arraste para redimensionar ${host.host_name}`} title="Arraste para redimensionar"><Icon name="grip" size={14} /></button>}
+      {canDelete && <button className="widget-resize-handle card-resize-handle" type="button" onPointerDown={(event) => onResize(event, 'icmp', host.host_name)} aria-label={`Arraste para redimensionar ${host.host_name}`} title="Arraste para redimensionar"><Icon name="grip" size={14} /></button>}
       <div className="icmp-card-header">
         <div className="host-mark"><Icon name="network" size={17} /></div>
         <div className="host-heading">
@@ -346,10 +348,11 @@ function ResourceBar({ label, value, detail, color }) {
 }
 
 function ServerCard({ server, alerts = [], diskWarningPct = 80, diskCriticalPct = 90, editMode, canDelete, onRemove, onDragStart, onDragOver, onDrop, size, onResize }) {
+  const isOffline = server.status_text === 'OFFLINE'
   const alertTooltip = alerts.map((alert) => `${alert.severity === 'critical' ? 'Crítico' : 'Aviso'}: ${alert.description}`).join('\n')
   return (
     <article
-      className={`server-card grid-resizable-card card-width-${size?.width || 1} ${editMode ? 'card-editable' : ''}`}
+      className={`server-card grid-resizable-card card-width-${size?.width || 1} ${isOffline ? 'is-offline' : ''} ${editMode ? 'card-editable' : ''}`}
       style={{ '--card-width': size?.width || 1, '--card-height': size?.height || 3 }}
       title={alertTooltip || undefined}
       draggable={editMode}
@@ -358,7 +361,7 @@ function ServerCard({ server, alerts = [], diskWarningPct = 80, diskCriticalPct 
       onDrop={(event) => onDrop(event, 'servers', server.host_name)}
     >
       {editMode && canDelete && <button className="card-remove" type="button" aria-label={`Remover ${server.host_name}`} onClick={() => onRemove('servers', server.host_name)}><Icon name="close" size={13} /></button>}
-      {editMode && canDelete && <button className="widget-resize-handle card-resize-handle" type="button" onPointerDown={(event) => onResize(event, 'servers', server.host_name)} aria-label={`Arraste para redimensionar ${server.host_name}`} title="Arraste para redimensionar"><Icon name="grip" size={14} /></button>}
+      {canDelete && <button className="widget-resize-handle card-resize-handle" type="button" onPointerDown={(event) => onResize(event, 'servers', server.host_name)} aria-label={`Arraste para redimensionar ${server.host_name}`} title="Arraste para redimensionar"><Icon name="grip" size={14} /></button>}
       <div className="server-header">
         <div className="server-mark"><Icon name="server" size={18} /></div>
         <div className="server-heading">
@@ -553,7 +556,164 @@ function FloatingCameraStream({ widget }) {
   )
 }
 
-function MetricWidget({ widget, data, upsDevices = [], onOpenCamera, floatingCameraId }) {
+function formatIncidentDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '—'
+  const totalSeconds = Math.floor(ms / 1000)
+  const days = Math.floor(totalSeconds / 86400)
+  const hours = Math.floor((totalSeconds % 86400) / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+  if (days) return `${days}d ${hours}h ${minutes}m`
+  if (hours) return `${hours}h ${minutes}m ${seconds}s`
+  if (minutes) return `${minutes}m ${seconds}s`
+  return `${seconds}s`
+}
+
+function IncidentsWidget({ widget, alerts = [], onAcknowledge, canAcknowledge, updatedAt }) {
+  const [ackingId, setAckingId] = useState(null)
+  const [showAckedList, setShowAckedList] = useState(false)
+  const includeResolved = widget.includeResolved === true
+  const limit = Math.max(1, Math.min(200, Number(widget.limit) || 30))
+  const severityRank = { critical: 0, warning: 1 }
+  const activeAlerts = alerts.filter((alert) => alert.status === 'active')
+  const acknowledgedAlerts = alerts.filter((alert) => alert.status === 'acknowledged')
+  const resolvedAlerts = alerts.filter((alert) => alert.status === 'resolved')
+  const rows = useMemo(() => {
+    const active = [...activeAlerts].sort((a, b) => (severityRank[a.severity] ?? 2) - (severityRank[b.severity] ?? 2) || new Date(a.startedAt) - new Date(b.startedAt))
+    const resolved = [...resolvedAlerts].sort((a, b) => new Date(b.resolvedAt || b.startedAt) - new Date(a.resolvedAt || a.startedAt))
+    // Reconhecidos saem da tabela: ficam na lista "Reconhecidos" abaixo.
+    return (includeResolved ? [...active, ...resolved] : active).slice(0, limit)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [alerts, includeResolved, limit])
+  // A lista completa de reconhecidos fica atrás de um único botão
+  // ("Ver reconhecidos") — sem lista inline no corpo do painel.
+  const ackedList = useMemo(() => (
+    [...acknowledgedAlerts]
+      .sort((a, b) => new Date(b.acknowledgedAt || 0) - new Date(a.acknowledgedAt || 0))
+      .slice(0, 200)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  ), [alerts])
+  const criticalCount = activeAlerts.filter((alert) => alert.severity === 'critical').length
+  const warningCount = activeAlerts.length - criticalCount
+  const now = Date.now()
+
+  const handleAcknowledge = (alert) => {
+    if (typeof onAcknowledge !== 'function' || ackingId) return
+    setAckingId(alert.id)
+    Promise.resolve(onAcknowledge(alert)).finally(() => setAckingId(null))
+  }
+
+  return (
+    <article className="custom-widget incidents-widget">
+      <div className="custom-widget-heading incidents-heading">
+        <div><span>PROBLEMAS DO ZABBIX · ORDENADO POR SEVERIDADE</span><h3 title={widget.title}>{widget.title}</h3></div>
+        <div className="incidents-summary" aria-label={`Resumo: ${criticalCount} críticos, ${warningCount} avisos${acknowledgedAlerts.length ? `, ${acknowledgedAlerts.length} reconhecidos` : ''}${includeResolved ? `, ${resolvedAlerts.length} resolvidos` : ''}`}>
+          <span className={`incidents-chip critical${criticalCount ? ' is-active' : ''}`}><i aria-hidden="true" />{criticalCount} crítico(s)</span>
+          <span className={`incidents-chip warning${warningCount ? ' is-active' : ''}`}><i aria-hidden="true" />{warningCount} aviso(s)</span>
+          {acknowledgedAlerts.length > 0 && <span className="incidents-chip acknowledged is-active"><i aria-hidden="true" />{acknowledgedAlerts.length} reconhecido(s)</span>}
+          {includeResolved && <span className="incidents-chip resolved"><i aria-hidden="true" />{resolvedAlerts.length} resolvido(s)</span>}
+        </div>
+      </div>
+      {rows.length ? (
+        <div className="incidents-table-wrap">
+          <table className="incidents-table">
+            <thead><tr><th>Data</th><th>Status</th><th>Host</th><th>Informação</th><th>Severidade</th><th>Duração</th><th>Reconhecimento</th></tr></thead>
+            <tbody>
+              {rows.map((alert) => {
+                const startedAt = Date.parse(alert.startedAt)
+                const endedAt = alert.status === 'resolved' ? Date.parse(alert.resolvedAt) : now
+                const statusLabel = alert.status === 'active' ? 'Ativo' : alert.status === 'acknowledged' ? 'Reconhecido' : 'Resolvido'
+                const isAcking = ackingId === alert.id
+                return (
+                  <tr key={alert.id} className={`incident-row ${alert.status === 'resolved' ? 'resolved-row' : `severity-${alert.severity}`}`}>
+                    <td title={`${statusLabel} desde ${new Date(alert.startedAt).toLocaleString('pt-BR')}`}>
+                      <strong>{new Date(alert.startedAt).toLocaleDateString('pt-BR')}</strong>
+                      <small>{new Date(alert.startedAt).toLocaleTimeString('pt-BR')}</small>
+                    </td>
+                    <td><span className={`alert-status ${alert.status}`}>{statusLabel}</span></td>
+                    <td className="incidents-host" title={alert.hostName}>{alert.hostName}</td>
+                    <td className="incidents-info" title={alert.description}>{alert.description}</td>
+                    <td><span className={`incidents-severity ${alert.severity}`}><i aria-hidden="true" />{alert.severity === 'critical' ? 'Crítica' : 'Aviso'}</span></td>
+                    <td className="incidents-duration" title={alert.status === 'resolved' ? `Encerrado em ${new Date(alert.resolvedAt).toLocaleString('pt-BR')}` : 'Em andamento'}>{formatIncidentDuration(endedAt - startedAt)}</td>
+                    <td className="incidents-ack-cell">
+                      {alert.acknowledgedAt
+                        ? <span className="incidents-acked" title={`Reconhecido em ${new Date(alert.acknowledgedAt).toLocaleString('pt-BR')}`}><Icon name="check" size={12} />{new Date(alert.acknowledgedAt).toLocaleString('pt-BR')}</span>
+                        : canAcknowledge && alert.status !== 'resolved' && typeof onAcknowledge === 'function'
+                          ? <button className="incidents-ack-button" type="button" disabled={isAcking || Boolean(ackingId)} onClick={() => handleAcknowledge(alert)}>{isAcking ? <><span className="incidents-ack-spin" aria-hidden="true" />Reconhecendo...</> : <><Icon name="check" size={12} />Reconhecer</>}</button>
+                          : <span className="incidents-no-ack" title={alert.status === 'resolved' ? 'Problema encerrado' : 'Somente visualização'}>—</span>}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="incidents-empty" role="status">
+          <Icon name="shield" size={20} />
+          <div>
+            <strong>Nenhum problema ativo</strong>
+            <span>
+              {activeAlerts.length
+                ? 'Nenhum incidente no período selecionado.'
+                : 'Todos os equipamentos estão operando normalmente.'}
+              {acknowledgedAlerts.length > 0 && ` ${acknowledgedAlerts.length} incidente(s) reconhecido(s) — veja no botão abaixo.`}
+            </span>
+          </div>
+        </div>
+      )}
+      {acknowledgedAlerts.length > 0 && (
+        <div className="incidents-acked-block">
+          <button type="button" className="incidents-acked-toggle" aria-expanded={showAckedList} onClick={() => setShowAckedList((value) => !value)}>
+            <Icon name="check" size={12} />
+            {showAckedList ? 'Ocultar reconhecidos' : 'Ver reconhecidos'}
+            <strong>{acknowledgedAlerts.length}</strong>
+            <Icon name="chevron" size={12} className={`acked-chevron${showAckedList ? ' is-up' : ''}`} />
+          </button>
+          {showAckedList && (
+            <div className="incidents-acked-list" aria-label={`Reconhecidos: ${acknowledgedAlerts.length} no total`}>
+              <span className="incidents-acked-label"><Icon name="check" size={12} />Reconhecidos</span>
+              {ackedList.map((alert) => (
+                <div key={alert.id} className="incidents-acked-item" title={`${alert.hostName} — ${alert.description}`}>
+                  <span className={`incidents-acked-host severity-${alert.severity}`}>{alert.hostName}</span>
+                  <span className="incidents-acked-meta">
+                    por <strong>{alert.acknowledgedBy || '—'}</strong> · {new Date(alert.acknowledgedAt).toLocaleString('pt-BR')}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {rows.length > 0 && (
+        <div className="incidents-foot">
+          <span>Mostrando {rows.length} de {includeResolved ? alerts.length : activeAlerts.length} problema(s){includeResolved ? '' : ' ativos'}</span>
+          <span>{updatedAt ? `Atualizado às ${new Date(updatedAt).toLocaleTimeString('pt-BR')}` : 'Aguardando dados'}</span>
+        </div>
+      )}
+    </article>
+  )
+}
+
+// Paleta padrão dos gráficos (cores podem ser sobrescritas por série
+// no diálogo de edição do indicador).
+const CHART_COLORS = ['#67a8fa', '#f2b85c', '#b49aff', '#6fd5b0', '#ff7f87', '#6ed3d8', '#d1a5ff', '#a5d67a']
+
+// Preenchimento estilo Zabbix: gradiente da cor da linha (topo) até
+// transparente (fundo), aplicado sob a curva de cada série.
+function gradientFill(color) {
+  return (context) => {
+    const { ctx, chartArea } = context.chart
+    if (!chartArea) return `${color}26`
+    const gradient = ctx.createLinearGradient(0, chartArea.top, 0, chartArea.bottom)
+    gradient.addColorStop(0, `${color}4d`)
+    gradient.addColorStop(1, `${color}00`)
+    return gradient
+  }
+}
+
+function MetricWidget({ widget, data, upsDevices = [], onOpenCamera, floatingCameraId, alerts = [], onAcknowledge, canAcknowledge, updatedAt }) {
+  if (widget.type === 'incidents') return <IncidentsWidget widget={widget} alerts={alerts} onAcknowledge={onAcknowledge} canAcknowledge={canAcknowledge} updatedAt={updatedAt} />
   if (widget.type === 'camera') return <CameraWidget key={widget.cameraUrl} widget={widget} onOpen={() => onOpenCamera(widget)} isFloating={floatingCameraId === widget.id} />
   if (widget.type === 'ups') {
     const ups = upsDevices.find((item) => item.host_name === widget.hostName)
@@ -596,7 +756,26 @@ function MetricWidget({ widget, data, upsDevices = [], onOpenCamera, floatingCam
   const status = widget.type === 'availability'
     ? getAvailabilityStatus(points)
     : null
-  const colors = ['#67a8fa', '#f2b85c', '#b49aff', '#6fd5b0', '#ff7f87', '#6ed3d8', '#d1a5ff', '#a5d67a']
+  const colors = CHART_COLORS
+  const widgetSeriesColors = Array.isArray(widget.seriesColors) ? widget.seriesColors : []
+  // Cor de cada série: valor configurado no diálogo (hex) ou paleta padrão
+  const seriesColorAt = (index) => {
+    const custom = widgetSeriesColors[index]
+    return typeof custom === 'string' && /^#[0-9a-fA-F]{6}$/.test(custom)
+      ? custom.toLowerCase()
+      : colors[index % colors.length]
+  }
+  // Folga no topo do eixo e preenchimento sob a curva: configuráveis por
+  // gráfico no diálogo de edição (padrões: 15% e ligado, estilo Zabbix).
+  const yGapPct = Number.isFinite(Number(widget.yGapPct)) && widget.yGapPct != null
+    ? Math.max(0, Math.min(100, Number(widget.yGapPct)))
+    : 15
+  const fillCurve = widget.fillCurve !== false
+  // Espessura da linha/curva: configurável por gráfico (padrão 2; mais
+  // grossa para leitura à distância na TV, mais fina para ficar sutil)
+  const lineWidth = widget.lineWidth != null && Number.isFinite(Number(widget.lineWidth))
+    ? Math.max(1, Math.min(8, Number(widget.lineWidth)))
+    : 2
   const error = series.find((item) => item.error)?.error
   const chartTimes = [...new Set(series.flatMap((item) => item.validPoints.map((point) => Date.parse(point.time)).filter(Number.isFinite)))].sort((a, b) => a - b)
   const chartData = {
@@ -607,14 +786,14 @@ function MetricWidget({ widget, data, upsDevices = [], onOpenCamera, floatingCam
         label: item.itemName,
         data: chartTimes.map((time) => valuesByTime.get(time) ?? null),
         yAxisID: item.axisId,
-        borderColor: colors[index % colors.length],
-        backgroundColor: `${colors[index % colors.length]}22`,
-        borderWidth: 2,
+        borderColor: seriesColorAt(index),
+        backgroundColor: gradientFill(seriesColorAt(index)),
+        borderWidth: lineWidth,
         pointRadius: 0,
         pointHoverRadius: 4,
         tension: 0.32,
         spanGaps: series.length > 1,
-        fill: series.length === 1,
+        fill: fillCurve ? 'origin' : false,
       }
     }),
   }
@@ -658,21 +837,27 @@ function MetricWidget({ widget, data, upsDevices = [], onOpenCamera, floatingCam
           display: false,
         },
       },
-      ...Object.fromEntries(formattedSeries.axes.map((axis, index) => [axis.id, {
-        type: 'linear',
-        position: index % 2 === 0 ? 'left' : 'right',
-        weight: formattedSeries.axes.length - index,
-        border: { display: false },
-        grid: {
-          drawOnChartArea: index === 0,
-          color: 'rgba(139,164,198,.1)',
-        },
-        ticks: {
-          color: '#8291a6',
-          maxTicksLimit: 5,
-          callback: (value) => `${formatNumber(value, 1)} ${axis.unit || ''}`.trim(),
-        },
-      }])),
+      ...Object.fromEntries(formattedSeries.axes.map((axis, index) => {
+        const axisValues = series.filter((item) => item.axisId === axis.id).flatMap((item) => item.values)
+        const axisMax = axisValues.length ? Math.max(...axisValues) : 0
+        return [axis.id, {
+          type: 'linear',
+          position: index % 2 === 0 ? 'left' : 'right',
+          weight: formattedSeries.axes.length - index,
+          border: { display: false },
+          grid: {
+            drawOnChartArea: index === 0,
+            color: 'rgba(139,164,198,.1)',
+          },
+          // Folga no topo do eixo (estilo Zabbix): o pico não encosta no limite
+          suggestedMax: axisMax > 0 && yGapPct > 0 ? axisMax * (1 + yGapPct / 100) : undefined,
+          ticks: {
+            color: '#8291a6',
+            maxTicksLimit: 5,
+            callback: (value) => `${formatNumber(value, 1)} ${axis.unit || ''}`.trim(),
+          },
+        }]
+      })),
     },
   }
 
@@ -863,6 +1048,28 @@ function WidgetDialog({ onClose, onSave, widget, dashboardType, sectionId, secti
   const [itemPickerValue, setItemPickerValue] = useState('')
   const [selectedItemIds, setSelectedItemIds] = useState(widget?.itemIds || (widget ? [widget.itemId] : []))
   const [range, setRange] = useState(widget?.range || '1h')
+  const [yGapPct, setYGapPct] = useState(() => {
+    const value = Number(widget?.yGapPct)
+    return widget?.yGapPct != null && Number.isFinite(value) ? value : 15
+  })
+  const [fillCurve, setFillCurve] = useState(widget ? widget.fillCurve !== false : true)
+  const [lineWidth, setLineWidth] = useState(() => {
+    const value = Number(widget?.lineWidth)
+    return widget?.lineWidth != null && Number.isFinite(value) ? Math.max(1, Math.min(8, value)) : 2
+  })
+  const [col, setCol] = useState(widget?.col ? String(widget.col) : '')
+  const [seriesColors, setSeriesColors] = useState(() => {
+    const map = new Map()
+    if (widget) {
+      const ids = widget.itemIds || []
+      const stored = Array.isArray(widget.seriesColors) ? widget.seriesColors : []
+      ids.forEach((id, index) => {
+        const color = stored[index]
+        if (typeof color === 'string' && color) map.set(String(id), color)
+      })
+    }
+    return map
+  })
   const [mapSizePx, setMapSizePx] = useState(widget?.mapSizePx || 80)
   const [deviceKind, setDeviceKind] = useState(widget?.deviceKind || 'computer')
   const [title, setTitle] = useState(widget?.title || '')
@@ -873,7 +1080,9 @@ function WidgetDialog({ onClose, onSave, widget, dashboardType, sectionId, secti
   const [search, setSearch] = useState('')
   const [itemPage, setItemPage] = useState(0)
   const [hasMoreItems, setHasMoreItems] = useState(false)
-  const [hostsLoading, setHostsLoading] = useState(!['camera', 'ups'].includes(initialType))
+  const [incidentsIncludeResolved, setIncidentsIncludeResolved] = useState(widget?.includeResolved === true)
+  const [incidentsLimit, setIncidentsLimit] = useState(widget?.limit || 30)
+  const [hostsLoading, setHostsLoading] = useState(!['camera', 'ups', 'incidents'].includes(initialType))
   const [itemsLoading, setItemsLoading] = useState(false)
   const [error, setError] = useState('')
   const [itemError, setItemError] = useState('')
@@ -890,7 +1099,11 @@ function WidgetDialog({ onClose, onSave, widget, dashboardType, sectionId, secti
     || availableItems.find((item) => String(item.itemId) === itemId)
 
   const toggleItem = (item) => {
+    const removing = selectedItemIds.includes(item.itemId)
     setSelectedItemDetails((current) => [...new Map([...current, item].map((entry) => [Number(entry.itemId), entry])).values()])
+    if (removing) {
+      setSeriesColors((prev) => { const next = new Map(prev); next.delete(String(item.itemId)); return next })
+    }
     setSelectedItemIds((current) => {
       if (current.includes(item.itemId)) {
         const next = current.filter((id) => id !== item.itemId)
@@ -1011,6 +1224,19 @@ function WidgetDialog({ onClose, onSave, widget, dashboardType, sectionId, secti
       })
       return
     }
+    if (type === 'incidents') {
+      onSave({
+        id: widget?.id || createId(),
+        title: title.trim() || 'Incidentes · Zabbix',
+        type: 'incidents',
+        includeResolved: incidentsIncludeResolved,
+        limit: Math.max(1, Math.min(200, Number(incidentsLimit) || 30)),
+        ...((widget?.sectionId || sectionId) ? { sectionId: widget?.sectionId || sectionId } : {}),
+        width: widget?.width || 4,
+        height: widget?.height || 2,
+      })
+      return
+    }
     if (!selected) return
     const items = type === 'timeseries' ? selectedItems : [selected]
     if (!items.length || (type === 'timeseries' && selectedItemIds.length !== items.length)) return
@@ -1023,6 +1249,14 @@ function WidgetDialog({ onClose, onSave, widget, dashboardType, sectionId, secti
       itemIds: items.map((item) => item.itemId),
       items,
       range,
+      ...(type === 'timeseries'
+        ? {
+            yGapPct: Math.max(0, Math.min(100, Number(yGapPct) || 0)),
+            fillCurve,
+            lineWidth,
+            seriesColors: selectedItemIds.map((id) => seriesColors.get(String(id)) || ''),
+          }
+        : {}),
       mapSizePx,
       mapCols: widget?.mapCols || 4,
       mapRows: widget?.mapRows || 4,
@@ -1035,21 +1269,22 @@ function WidgetDialog({ onClose, onSave, widget, dashboardType, sectionId, secti
       ...(type === 'availability' && (dashboardType === 'topology' || sectionKind === 'topology') ? { deviceKind } : {}),
       width: widget?.width || (type === 'timeseries' ? 2 : 1),
       height: widget?.height || (type === 'timeseries' ? 2 : 1),
+      col: col ? Number(col) : null,
     })
   }
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <form className={`section-dialog widget-dialog ${type === 'timeseries' ? 'timeseries-dialog' : ''}`} role="dialog" aria-modal="true" aria-labelledby="widget-dialog-title" onSubmit={submit}>
-        <div className="dialog-heading"><div><span className="eyebrow">{type === 'camera' ? 'TRANSMISSÃO AO VIVO' : type === 'ups' ? 'MONITORAMENTO DE ENERGIA' : 'MÉTRICAS NUMÉRICAS DO ZABBIX'}</span><h2 id="widget-dialog-title">{widget ? 'Configurar indicador' : 'Adicionar indicador'}</h2></div><button className="dialog-close" type="button" aria-label="Fechar" onClick={onClose}><Icon name="close" size={17} /></button></div>
+        <div className="dialog-heading"><div><span className="eyebrow">{type === 'camera' ? 'TRANSMISSÃO AO VIVO' : type === 'ups' ? 'MONITORAMENTO DE ENERGIA' : type === 'incidents' ? 'INCIDENTES · ESTILO ZABBIX' : 'MÉTRICAS NUMÉRICAS DO ZABBIX'}</span><h2 id="widget-dialog-title">{widget ? 'Configurar indicador' : 'Adicionar indicador'}</h2></div><button className="dialog-close" type="button" aria-label="Fechar" onClick={onClose}><Icon name="close" size={17} /></button></div>
         <label className="dialog-field widget-type-field"><span>Tipo de visualização</span><select value={type} onChange={(event) => { const nextType = event.target.value; setType(nextType); setError(''); if (nextType !== 'timeseries') { setSelectedItemIds((current) => current.slice(0, 1)); setItemId((current) => current || String(selectedItemIds[0] || '')) } }}>
           {sectionId && !['consumption', 'topology'].includes(sectionKind)
-            ? <option value="camera">Câmera ao vivo</option>
+            ? <><option value="timeseries">Gráfico temporal (até 8 itens)</option><option value="camera">Câmera ao vivo</option><option value="incidents">Incidentes (problemas) estilo Zabbix</option></>
             : sectionId && sectionKind === 'topology'
               ? <><option value="availability">Host com estado UP / DOWN</option><option value="timeseries">Gráfico de métricas</option><option value="camera">Câmera ao vivo</option></>
             : ['network', 'topology'].includes(dashboardType)
-              ? <><option value="availability">Host UP / DOWN</option><option value="timeseries">Gráfico temporal (até 8 itens)</option><option value="camera">Câmera ao vivo</option><option value="ups">Monitoramento de nobreak</option></>
-              : <><option value="timeseries">Gráfico temporal (até 8 itens)</option><option value="metric">Valor atual</option><option value="camera">Câmera ao vivo</option><option value="ups">Monitoramento de nobreak</option></>}
+              ? <><option value="availability">Host UP / DOWN</option><option value="timeseries">Gráfico temporal (até 8 itens)</option><option value="camera">Câmera ao vivo</option><option value="ups">Monitoramento de nobreak</option><option value="incidents">Incidentes (problemas) estilo Zabbix</option></>
+              : <><option value="timeseries">Gráfico temporal (até 8 itens)</option><option value="metric">Valor atual</option><option value="camera">Câmera ao vivo</option><option value="ups">Monitoramento de nobreak</option><option value="incidents">Incidentes (problemas) estilo Zabbix</option></>}
         </select></label>
         {type === 'ups' && <label className="dialog-field"><span>Nobreak</span><select autoFocus value={upsHostName} onChange={(event) => { setUpsHostName(event.target.value); setTitle(event.target.value); setError('') }} required><option value="">{upsDevices.length ? 'Selecione um nobreak...' : 'Nenhum nobreak disponível no Zabbix'}</option>{upsDevices.map((item) => <option key={item.host_name} value={item.host_name}>{item.host_name}</option>)}</select><span className="dialog-hint">Os dados de bateria, carga, autonomia e alertas serão atualizados junto com o painel.</span></label>}
         {type === 'camera' && <>
@@ -1057,10 +1292,33 @@ function WidgetDialog({ onClose, onSave, widget, dashboardType, sectionId, secti
           <label className="dialog-field"><span>Endereço da transmissão</span><input type="url" value={cameraUrl} onChange={(event) => { setCameraUrl(event.target.value); setError('') }} placeholder="http://10.82.7.226/video.mjpg" required /></label>
           <p className="dialog-hint">A câmera precisa estar acessível neste navegador. Em uma página HTTPS, o navegador pode bloquear transmissões HTTP por conteúdo misto.</p>
         </>}
-        {!['camera', 'ups'].includes(type) && <label className="dialog-field widget-host-field"><span>Equipamento</span><select autoFocus value={hostId} onChange={(event) => { setHostId(event.target.value); setItemId(''); setItemPickerValue(''); setSelectedItemIds([]); setSelectedItemDetails([]); setTitle(''); setSearch(''); setItemPage(0); setHasMoreItems(false); setCatalog([]) }} required><option value="">{hostsLoading ? 'Carregando equipamentos...' : 'Selecione um equipamento...'}</option>{hosts.map((host) => <option key={host.hostId} value={host.hostId}>{host.hostName}</option>)}</select></label>}
+        {type === 'incidents' && <>
+          <label className="dialog-field settings-toggle"><span>Incluir resolvidos no histórico</span><input type="checkbox" checked={incidentsIncludeResolved} onChange={(event) => setIncidentsIncludeResolved(event.target.checked)} /></label>
+          <label className="dialog-field"><span>Máximo de linhas</span><input type="number" min="1" max="200" step="1" value={incidentsLimit} onChange={(event) => setIncidentsLimit(Number(event.target.value))} /><span className="dialog-hint">Padrão: 30 linhas. As ocorrências mais graves e antigas ficam no topo.</span></label>
+          <p className="dialog-hint">Exibe os problemas do Zabbix em tabela no estilo "Problemas": data, status, host, informação, severidade, duração e reconhecimento. Os incidentes ativos são reconhecidos pelo botão da coluna Reconhecimento; a resolução é automática quando a condição se normaliza. A lista atualiza junto com o painel.</p>
+        </>}
+        {!['camera', 'ups', 'incidents'].includes(type) && <label className="dialog-field widget-host-field"><span>Equipamento</span><select autoFocus value={hostId} onChange={(event) => { setHostId(event.target.value); setItemId(''); setItemPickerValue(''); setSelectedItemIds([]); setSelectedItemDetails([]); setSeriesColors(new Map()); setTitle(''); setSearch(''); setItemPage(0); setHasMoreItems(false); setCatalog([]) }} required><option value="">{hostsLoading ? 'Carregando equipamentos...' : 'Selecione um equipamento...'}</option>{hosts.map((host) => <option key={host.hostId} value={host.hostId}>{host.hostName}</option>)}</select></label>}
         {error && <p className="dialog-error" role="alert">{error}</p>}
-        {!['camera', 'ups'].includes(type) && hostId && <>
+        {!['camera', 'ups', 'incidents'].includes(type) && hostId && <>
           {type === 'timeseries' && <label className="dialog-field widget-range-field"><span>Período do gráfico</span><select value={range} onChange={(event) => setRange(event.target.value)}><option value="15m">Últimos 15 minutos</option><option value="1h">Última hora</option><option value="3h">Últimas 3 horas</option><option value="6h">Últimas 6 horas</option><option value="24h">Último dia</option><option value="7d">Últimos 7 dias</option><option value="30d">Últimos 30 dias (mensal)</option></select></label>}
+          {type === 'timeseries' && <label className="dialog-field"><span>Folga no topo do gráfico (%)</span><input type="number" min="0" max="100" step="5" value={yGapPct} onChange={(event) => setYGapPct(event.target.value === '' ? 0 : Number(event.target.value))} /><span className="dialog-hint">Espaço extra acima do pico, estilo Zabbix. Padrão: 15%. Use 0 para o gráfico encher até o topo.</span></label>}
+          {type === 'timeseries' && <label className="dialog-field settings-toggle"><span>Preencher a área sob a curva</span><input type="checkbox" checked={fillCurve} onChange={(event) => setFillCurve(event.target.checked)} /></label>}
+          {type === 'timeseries' && <label className="dialog-field"><span>Espessura da linha · {lineWidth}</span><input type="range" min="1" max="8" step="0.5" value={lineWidth} onChange={(event) => setLineWidth(Number(event.target.value))} /><span className="dialog-hint">A borda (linha) de cada curva do gráfico: mais grossa para ver de longe na TV, mais fina para ficar sutil. Padrão: 2.</span></label>}
+          {type === 'timeseries' && selectedItems.length > 0 && (
+            <div className="dialog-field">
+              <span>Cor de cada série</span>
+              <div className="series-colors-grid">
+                {selectedItems.map((item, index) => (
+                  <label className="series-color-field" key={item.itemId} title={item.itemName || ''}>
+                    <input type="color" value={seriesColors.get(String(item.itemId)) || CHART_COLORS[index % CHART_COLORS.length]} onChange={(event) => setSeriesColors((prev) => new Map(prev).set(String(item.itemId), event.target.value))} />
+                    <small>{item.itemName || `Item ${index + 1}`}</small>
+                  </label>
+                ))}
+              </div>
+              {seriesColors.size > 0 && <button type="button" className="edit-panel-button series-colors-reset" onClick={() => setSeriesColors(new Map())}>Restaurar cores padrão</button>}
+              <span className="dialog-hint">Escolha a cor de cada linha do gráfico. O preenchimento sob a curva acompanha a cor escolhida.</span>
+            </div>
+          )}
           {type === 'availability' && (dashboardType === 'topology' || sectionKind === 'topology') && <>
             <label className="dialog-field"><span>Tipo de equipamento no mapa</span><select value={deviceKind} onChange={(event) => setDeviceKind(event.target.value)}><option value="link">Link</option><option value="switch">Switch</option><option value="router">Roteador</option><option value="vm">Máquina virtual (VM)</option><option value="computer">Computador</option></select><span className="dialog-hint">Escolha um ícone para identificar visualmente este equipamento.</span></label>
             <label className="dialog-field"><span>Tamanho do bloco (px)</span><input type="number" min="56" max="480" step="8" value={mapSizePx} onChange={(event) => setMapSizePx(Math.max(56, Math.min(480, Number(event.target.value) || 56)))} /><span className="dialog-hint">Largura e altura iguais. Padrão: 80 × 80 px.</span></label>
@@ -1098,9 +1356,18 @@ function WidgetDialog({ onClose, onSave, widget, dashboardType, sectionId, secti
           {itemError && <p className="dialog-error" role="alert">{itemError}</p>}
           {!itemsLoading && !itemError && !catalog.length && <p className="dialog-hint">Nenhum item numérico disponível para este equipamento.</p>}
         </>}
-        <label className="dialog-field widget-title-field"><span>Título do widget</span><input value={title} maxLength={100} onChange={(event) => setTitle(event.target.value)} placeholder={type === 'camera' ? 'Câmera ao vivo' : type === 'ups' ? upsHostName || 'Monitoramento de nobreak' : selected?.itemName || 'Título personalizado'} /></label>
+        <label className="dialog-field widget-title-field"><span>Título do widget</span><input value={title} maxLength={100} onChange={(event) => setTitle(event.target.value)} placeholder={type === 'camera' ? 'Câmera ao vivo' : type === 'ups' ? upsHostName || 'Monitoramento de nobreak' : type === 'incidents' ? 'Incidentes · Zabbix' : selected?.itemName || 'Título personalizado'} /></label>
+        {sectionKind !== 'topology' && sectionKind !== 'ups' && !(dashboardType === 'topology' && !widget?.sectionId) && (
+          <label className="dialog-field"><span>Coluna inicial na grade</span>
+            <select value={col} onChange={(event) => setCol(event.target.value)}>
+              <option value="">Automática (o sistema posiciona)</option>
+              {[1, 2, 3, 4].filter((option) => option + (widget?.width || (type === 'timeseries' ? 2 : 1)) - 1 <= 4).map((option) => <option key={option} value={option}>Coluna {option}</option>)}
+            </select>
+            <span className="dialog-hint">Estilo Grafana: escolha em qual das 4 colunas o card começa. Para o tamanho, arraste o canto do card (largura e altura em linhas) ou use os botões +/− (largura).</span>
+          </label>
+        )}
         {type === 'availability' && <p className="dialog-hint">Use um item como <strong>icmpping</strong> que retorna 1 quando responde e 0 quando cai. A recuperação fica amarela por 30s; quedas ficam vermelhas e oscilações frequentes amarelas.</p>}
-        <div className="dialog-actions"><button className="dialog-cancel" type="button" onClick={onClose}>Cancelar</button><button className="dialog-submit" type="submit" disabled={type === 'camera' ? !cameraUrl.trim() : type === 'ups' ? !upsDevices.some((item) => item.host_name === upsHostName) : !selected || hostsLoading || itemsLoading || (type === 'timeseries' && !selectedItems.length)}>{widget ? 'Salvar alterações' : 'Adicionar ao painel'}</button></div>
+        <div className="dialog-actions"><button className="dialog-cancel" type="button" onClick={onClose}>Cancelar</button><button className="dialog-submit" type="submit" disabled={type === 'camera' ? !cameraUrl.trim() : type === 'ups' ? !upsDevices.some((item) => item.host_name === upsHostName) : type === 'incidents' ? false : !selected || hostsLoading || itemsLoading || (type === 'timeseries' && !selectedItems.length)}>{widget ? 'Salvar alterações' : 'Adicionar ao painel'}</button></div>
       </form>
     </div>
   )
@@ -1435,7 +1702,7 @@ function App() {
   const [alertPeriod, setAlertPeriod] = useState('all')
   const [kioskMode, setKioskMode] = useState(false)
   const [kioskPaused, setKioskPaused] = useState(false)
-  const [kioskMapHeight, setKioskMapHeight] = useState(78)
+  const [kioskMapHeight, setKioskMapHeight] = useState(30)
   const [kioskZoom, setKioskZoom] = useState(() => {
     const stored = Number(window.localStorage.getItem(KIOSK_ZOOM_STORAGE_KEY))
     return Number.isFinite(stored) && stored >= KIOSK_ZOOM_MIN && stored <= KIOSK_ZOOM_MAX ? stored : null
@@ -1478,6 +1745,13 @@ function App() {
   const saveRevision = useRef(0)
   const lastPersistedSnapshot = useRef('')
   const lastPersistedConfig = useRef(null)
+  const [isConfigDirty, setIsConfigDirty] = useState(false)
+  const [configSaveNonce, setConfigSaveNonce] = useState(0)
+  const immediateSaveRef = useRef(false)
+  const configSavePendingRef = useRef(0)
+  const configSyncBusy = useRef(false)
+  const liveLayoutRef = useRef(null)
+  const liveConfigRef = useRef(null)
   const isAdministrator = authUser?.role === 'administrator'
   const canEditDashboard = authUser?.role === 'administrator' || authUser?.role === 'moderator'
   // Contas visualizadoras administram por completo (edição, organização e
@@ -1521,8 +1795,12 @@ function App() {
           ...metricWidgets
           .filter((widget) => (widget.range || '1h') === range)
           .flatMap((widget) => widget.itemIds || [widget.itemId])
-          .map(Number),
-          ...(range === '15m' ? trafficConnections.map((trafficItem) => Number(trafficItem.itemId)) : []),
+          .map(Number)
+          .filter((id) => Number.isSafeInteger(id) && id > 0),
+          ...(range === '15m'
+            ? trafficConnections.map((trafficItem) => Number(trafficItem.itemId))
+              .filter((id) => Number.isSafeInteger(id) && id > 0)
+            : []),
         ])].sort((a, b) => a - b),
       ])))
     },
@@ -1907,14 +2185,17 @@ function App() {
       dashboards: config.dashboards.map((item) => item.id === layout.id ? layout : item),
     }
     const snapshot = JSON.stringify(persistedConfig)
+    setIsConfigDirty(snapshot !== lastPersistedSnapshot.current)
     if (snapshot === lastPersistedSnapshot.current) {
       const timeout = window.setTimeout(() => {
         if (revision === saveRevision.current) setSaveNotice(null)
       }, 0)
       return () => window.clearTimeout(timeout)
     }
-    const timeout = window.setTimeout(async () => {
+    const timeout = window.setTimeout(() => {
+      immediateSaveRef.current = false
       setSaveNotice({ type: 'saving', message: 'Salvando configurações...' })
+      configSavePendingRef.current += 1
       configSaveQueue.current = configSaveQueue.current
         .catch(() => {})
         .then(async () => {
@@ -1980,9 +2261,88 @@ function App() {
             setSaveNotice({ type: 'error', message: 'Não foi possível salvar as configurações.' })
           }
         })
-    }, 250)
+        .finally(() => { configSavePendingRef.current = Math.max(0, configSavePendingRef.current - 1) })
+    }, immediateSaveRef.current ? 0 : 250)
     return () => window.clearTimeout(timeout)
-  }, [authUser, layout, config, configOwnerId, layoutLoaded])
+  }, [authUser, layout, config, configOwnerId, layoutLoaded, configSaveNonce])
+
+  // "Salvar tudo": persiste na hora (sem esperar o debounce) e, como o
+  // servidor é a fonte da verdade, as outras telas abertas aplicam a
+  // mudança no próximo ciclo de sincronização.
+  function handleSaveAll() {
+    if (!authUser || !layoutLoaded || !config) return
+    if (!isConfigDirty) {
+      setSaveNotice({ type: 'success', message: 'Tudo já está salvo e sincronizado.' })
+      return
+    }
+    if (configSavePendingRef.current > 0) {
+      setSaveNotice({ type: 'saving', message: 'Salvando configurações...' })
+      return
+    }
+    immediateSaveRef.current = true
+    setConfigSaveNonce((nonce) => nonce + 1)
+  }
+
+  // Sincronização entre telas: o layout não muda só quando alguém clica em
+  // "Salvar tudo" — cada tela que não tem edição pendente aplica a mudança
+  // do servidor no próprio ciclo de atualização (sem F5, sem recarregar).
+  useEffect(() => {
+    if (!authUser || !autoRefresh || !layoutLoaded) return undefined
+    let active = true
+    const poll = async () => {
+      if (configSyncBusy.current || configSavePendingRef.current > 0) return
+      configSyncBusy.current = true
+      const controller = new AbortController()
+      try {
+        const response = await fetch('/api/dashboard-config', { signal: controller.signal })
+        if (!response.ok) return
+        const payload = await parseApiResponse(response)
+        if (!active) return
+        const serverDashboards = Array.isArray(payload.dashboards) ? payload.dashboards : []
+        if (!serverDashboards.length) return
+        const baseline = lastPersistedConfig.current
+        // Compara a configuração inteira (painéis, preferências etc.), ignorando
+        // o activeDashboardId, que é local de cada cliente.
+        const withoutActive = (item) => JSON.stringify({ ...item, activeDashboardId: undefined })
+        if (withoutActive(payload) === withoutActive(baseline || {})) return
+        const localLayout = liveLayoutRef.current
+        const localConfig = liveConfigRef.current
+        if (!localLayout || !localConfig) return
+        // Edição local pendente: não sobrescrever o que o usuário está fazendo.
+        // Snapshot local diferente do último persistido = há edição não salva.
+        const currentSnapshot = JSON.stringify({
+          ...localConfig,
+          activeDashboardId: localLayout.id,
+          dashboards: localConfig.dashboards.map((item) => (item.id === localLayout.id ? localLayout : item)),
+        })
+        if (currentSnapshot !== lastPersistedSnapshot.current) return
+        const nextDashboard = serverDashboards.find((item) => item.id === localLayout.id)
+          || serverDashboards.find((item) => item.id === payload.activeDashboardId)
+          || serverDashboards[0]
+        const synced = { ...payload, activeDashboardId: nextDashboard.id }
+        lastPersistedConfig.current = synced
+        lastPersistedSnapshot.current = JSON.stringify(synced)
+        setConfig(synced)
+        setLayout({ ...nextDashboard, widgets: resolveLayoutMapPositions(nextDashboard) })
+        if (nextDashboard.id !== localLayout.id && window.location.hash.startsWith('#/dashboard/')) {
+          window.location.hash = `#/dashboard/${nextDashboard.id}`
+        }
+        setSaveNotice({ type: 'success', message: 'Painel atualizado a partir de outra tela.' })
+      } catch (requestError) {
+        if (requestError.name !== 'AbortError') console.warn('Falha ao sincronizar as configurações do painel:', requestError)
+      } finally {
+        configSyncBusy.current = false
+      }
+    }
+    const interval = window.setInterval(poll, refreshSeconds * 1000)
+    return () => {
+      active = false
+      window.clearInterval(interval)
+    }
+  }, [authUser, autoRefresh, layoutLoaded, refreshSeconds])
+
+  useEffect(() => { liveLayoutRef.current = layout }, [layout])
+  useEffect(() => { liveConfigRef.current = config }, [config])
 
   useEffect(() => {
     if (saveNotice?.type !== 'success') return undefined
@@ -2483,7 +2843,7 @@ function App() {
   const resizeGridItemByDrag = (event, onResize) => {
     event.preventDefault()
     event.stopPropagation()
-    const grid = event.currentTarget.closest('.icmp-grid, .server-grid, .custom-widget-grid:not(.topology-map)')
+    const grid = event.currentTarget.closest('.icmp-grid, .server-grid, .section-ups-grid, .custom-widget-grid:not(.topology-map)')
     if (!grid) return
     const style = window.getComputedStyle(grid)
     const columns = style.gridTemplateColumns.split(' ').filter(Boolean)
@@ -2585,9 +2945,17 @@ function App() {
         ...current,
         alerts: current.alerts.map((item) => item.id === alert.id ? payload.alert : item),
       }))
+      setSaveNotice({ type: 'success', message: `Alerta de ${alert.hostName} reconhecido${authUser ? ` por ${authUser.username}` : ''}.` })
     } catch (requestError) {
       console.error('Falha ao reconhecer o alerta:', requestError)
       setConfigError(normalizeApiError(requestError, 'Não foi possível conectar ao serviço de alertas.'))
+      setSaveNotice({
+        type: 'error',
+        message: normalizeApiError(
+          requestError,
+          'Não foi possível reconhecer o alerta. Verifique a sessão e tente novamente.',
+        ),
+      })
     }
   }
 
@@ -2742,6 +3110,13 @@ function App() {
     })),
   })
 
+  // Posição explícita em coluna (estilo Grafana): só vale se o card couber na grade de 4 colunas
+  const widgetGridPlacement = (widget) => {
+    const width = widget.width || 1
+    if (!widget.col || widget.col < 1 || widget.col > 4 || widget.col + width - 1 > 4) return null
+    return { gridColumn: `${widget.col} / span ${width}` }
+  }
+
   const renderDashboardWidget = (widget, index, isTopology = false) => {
     const isMapHost = isTopology && widget.type === 'availability'
     const mapSize = widget.mapSizePx || 80
@@ -2755,7 +3130,7 @@ function App() {
           : `widget-width-${widget.width || 1}`}`}
         style={isTopology
           ? { '--map-size': `${mapSize}px`, width: '100%', height: '100%' }
-          : { '--widget-height': widget.height || (widget.type === 'timeseries' ? 2 : 1) }}
+          : { '--widget-height': widget.height || (widget.type === 'timeseries' ? 2 : 1), ...(widgetGridPlacement(widget) || {}) }}
         key={widget.id}
         draggable={!isTopology && canEditThisDashboard}
         onDragStart={!isTopology && canEditThisDashboard ? (event) => event.dataTransfer.setData('text/plain', widget.id) : undefined}
@@ -2773,7 +3148,7 @@ function App() {
           }
         } : undefined}
       >
-        <MetricWidget widget={{ ...widget, dashboardType: isTopology ? 'topology' : layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} />
+        <MetricWidget widget={{ ...widget, dashboardType: isTopology ? 'topology' : layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} alerts={dashboard.alerts} onAcknowledge={acknowledgeAlert} canAcknowledge={authUser?.role !== 'view'} updatedAt={dashboard.updatedAt} />
         {canEditThisDashboard && <div className={`widget-controls nodrag ${canManageWidgets ? '' : 'moderator-controls'}`} role="group" aria-label={`Controles de ${widget.title}`}>
           {canManageWidgets && <><button type="button" onClick={() => configureWidget(widget)} aria-label={`Configurar ${widget.title}`} title="Configurar"><Icon name="edit" size={13} /></button><span className="widget-control-divider" /></>}
           {!isTopology && <>
@@ -3006,6 +3381,13 @@ function App() {
                 {canEditThisDashboard && <button className={`edit-panel-button ${editMode ? 'is-editing' : ''}`} type="button" onClick={() => setEditMode((value) => !value)}>
                   <Icon name={editMode ? 'check' : 'edit'} size={15} />{editMode ? 'Concluir' : 'Editar painel'}
                 </button>}
+                {canEditThisDashboard && <button
+                  className={`edit-panel-button save-all-button ${isConfigDirty ? 'is-dirty' : ''}`}
+                  type="button"
+                  onClick={handleSaveAll}
+                  disabled={!layoutLoaded || saveNotice?.type === 'saving'}
+                  title={isConfigDirty ? 'Salva as alterações agora e sincroniza nas outras telas abertas.' : 'Salva tudo. As alterações sincronizam automaticamente nas outras telas abertas.'}
+                ><Icon name="save" size={15} />Salvar tudo{isConfigDirty && <span className="save-all-dot" aria-hidden="true" />}</button>}
               </>}
               {!kioskMode && <button className="edit-panel-button" type="button" onClick={async () => {
                 try {
@@ -3226,6 +3608,8 @@ function App() {
               ? orderVisible(dashboard.servers, activeLayout.orderServers, activeLayout.hiddenServers)
                 .filter((server) => server.host_name.toLowerCase().includes(search.toLowerCase()))
               : cardsForSection(section)
+            const upsCameraWidgets = isUpsSection ? sectionWidgets.filter((widget) => widget.type === 'camera') : []
+            const sectionWidgetsToShow = isUpsSection ? sectionWidgets.filter((widget) => widget.type !== 'camera') : sectionWidgets
             const isIcmp = section.kind === 'icmp'
             const isVirtualServerSection = section.id === '__all_servers__'
             const sectionIcon = isTopologySection ? 'network' : isConsumptionSection ? 'activity' : isUpsSection ? 'battery' : isIcmp ? 'network' : 'server'
@@ -3251,13 +3635,13 @@ function App() {
                     <div><h2>{section.title}</h2><p>{isTopologySection ? 'Topologia visual, equipamentos e enlaces de rede' : isConsumptionSection ? 'Tráfego, volume e consumo ao longo do tempo' : isUpsSection ? 'Bateria, carga, autonomia e alertas de energia' : isIcmp ? 'Disponibilidade, latência e perda de pacotes' : 'Uso de CPU, memória e armazenamento'}</p></div>
                   </div>
                   <div className="section-actions">
-                    <span className="section-counter">{isConsumptionSection || isTopologySection ? sectionWidgets.length : sectionCards.length} {sectionCountLabel}{!isConsumptionSection && !isTopologySection && sectionWidgets.length ? ` · ${sectionWidgets.length} câmera(s)` : ''}</span>
+                    <span className="section-counter">{isConsumptionSection || isTopologySection ? sectionWidgets.length : sectionCards.length} {sectionCountLabel}{!isConsumptionSection && !isTopologySection && sectionWidgets.length ? ` · ${sectionWidgets.length} indicador(es)` : ''}</span>
                     {kioskMode && isTopologySection && <div className="kiosk-map-size-control" role="group" aria-label="Altura do mapa na tela">
                       <span>MAPA {kioskMapHeight}%</span>
-                      <button type="button" aria-label="Diminuir altura do mapa" title="Diminuir altura" onClick={() => setKioskMapHeight((height) => Math.max(35, height - 10))} disabled={kioskMapHeight <= 35}>−</button>
+                      <button type="button" aria-label="Diminuir altura do mapa" title="Diminuir altura" onClick={() => setKioskMapHeight((height) => Math.max(25, height - 10))} disabled={kioskMapHeight <= 25}>−</button>
                       <button type="button" aria-label="Aumentar altura do mapa" title="Aumentar altura" onClick={() => setKioskMapHeight((height) => Math.min(90, height + 10))} disabled={kioskMapHeight >= 90}>+</button>
                     </div>}
-                    {editMode && canEditThisDashboard && <button className="edit-panel-button consumption-add-button" type="button" onClick={() => setWidgetDialog({ sectionId: section.id, sectionKind: section.kind })}><Icon name="plus" size={14} />{isConsumptionSection ? 'Adicionar indicador' : isTopologySection ? 'Adicionar equipamento' : 'Adicionar câmera'}</button>}
+                    {editMode && canEditThisDashboard && <button className="edit-panel-button consumption-add-button" type="button" onClick={() => setWidgetDialog({ sectionId: section.id, sectionKind: section.kind })}><Icon name="plus" size={14} />{isConsumptionSection ? 'Adicionar indicador' : isTopologySection ? 'Adicionar equipamento' : isUpsSection ? 'Adicionar câmera' : 'Adicionar câmera ou incidente'}</button>}
                     {editMode && canManageWidgets && !isVirtualServerSection && !isUpsSection && <>
                       <button className="section-action" type="button" aria-label={`Renomear ${section.title}`} onClick={() => setSectionDialog({ mode: 'rename', id: section.id, title: section.title, kind: section.kind })}><Icon name="edit" size={13} /></button>
                       <button className="section-action section-delete" type="button" aria-label={`Excluir ${section.title}`} onClick={() => handleDeleteSection(section)}><Icon name="trash" size={13} /></button>
@@ -3274,17 +3658,32 @@ function App() {
                 {isTopologySection ? (
                   renderTopologyCanvas(section.id)
                 ) : isUpsSection ? (
-                  sectionCards.length ? (
+                  sectionCards.length || upsCameraWidgets.length ? (
                     <div className="ups-grid section-ups-grid">
                       {sectionCards.map((ups) => <UpsCard key={ups.host_name} ups={ups} />)}
+                      {upsCameraWidgets.map((widget) => (
+                        <div className={`custom-widget-wrap ups-camera-slot widget-width-${widget.width || 2}`} style={{ '--widget-height': widget.height || 3 }} key={widget.id}>
+                          <MetricWidget widget={{ ...widget, dashboardType: layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} alerts={dashboard.alerts} onAcknowledge={acknowledgeAlert} canAcknowledge={authUser?.role !== 'view'} updatedAt={dashboard.updatedAt} />
+                          {canEditThisDashboard && <div className="widget-controls" role="group" aria-label={`Controles de ${widget.title}`}>
+                            {canManageWidgets && <><button type="button" onClick={() => configureWidget(widget)} aria-label={`Configurar ${widget.title}`} title="Configurar"><Icon name="edit" size={13} /></button><span className="widget-control-divider" /></>}
+                            {canManageWidgets && <button type="button" className="widget-remove-button" onClick={() => removeWidget(widget)} aria-label={`Remover ${widget.title}`} title="Remover"><Icon name="close" size={13} /></button>}
+                          </div>}
+                          {canManageWidgets && <button className="widget-resize-handle" type="button" onPointerDown={(event) => resizeWidgetByDrag(event, widget)} aria-label={`Arraste para redimensionar ${widget.title}`} title="Arraste para redimensionar"><Icon name="grip" size={14} /></button>}
+                        </div>
+                      ))}
+                      {upsCameraWidgets.length === 0 && <div className="ups-camera-slot-empty" title="Espaço reservado para câmera: adicione um indicador do tipo Câmera nesta seção">
+                        <span className="ups-camera-slot-mark"><Icon name="monitor" size={20} /></span>
+                        <strong>ESPAÇO PARA CÂMERA</strong>
+                        <span>Adicione um indicador do tipo "Câmera" nesta seção</span>
+                      </div>}
                     </div>
-                  ) : sectionWidgets.length ? null : <EmptyState title={cardEmptyTitle} detail={cardEmptyDetail} />
+                  ) : sectionWidgetsToShow.length ? null : <EmptyState title={cardEmptyTitle} detail={cardEmptyDetail} />
                 ) : isConsumptionSection ? (
                   sectionWidgets.length ? (
                     <div className="custom-widget-grid consumption-widget-grid">
                       {sectionWidgets.map((widget, index) => (
-                        <div className={`custom-widget-wrap widget-width-${widget.width || 1}`} style={{ '--widget-height': widget.height || 2 }} key={widget.id}>
-                          <MetricWidget widget={{ ...widget, dashboardType: layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} />
+                        <div className={`custom-widget-wrap widget-width-${widget.width || 1}`} style={{ '--widget-height': widget.height || 2, ...(widgetGridPlacement(widget) || {}) }} key={widget.id}>
+                          <MetricWidget widget={{ ...widget, dashboardType: layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} alerts={dashboard.alerts} onAcknowledge={acknowledgeAlert} canAcknowledge={authUser?.role !== 'view'} updatedAt={dashboard.updatedAt} />
                           {canEditThisDashboard && <div className={`widget-controls ${canManageWidgets ? '' : 'moderator-controls'}`} role="group" aria-label={`Controles de ${widget.title}`}>
                             {isAdministrator && <><button type="button" onClick={() => configureWidget(widget)} aria-label={`Configurar ${widget.title}`} title="Configurar"><Icon name="edit" size={13} /></button><span className="widget-control-divider" /></>}
                             <button type="button" onClick={() => moveWidget(widget.id, -1)} disabled={index === 0} aria-label={`Mover ${widget.title} para esquerda`} title="Mover para esquerda"><Icon name="chevron" size={14} className="chevron-left" /></button>
@@ -3326,11 +3725,11 @@ function App() {
                 ) : (
                   sectionWidgets.length ? null : <EmptyState title={cardEmptyTitle} detail={cardEmptyDetail} />
                 )}
-                {!isConsumptionSection && !isTopologySection && sectionWidgets.length > 0 && (
+                {!isConsumptionSection && !isTopologySection && sectionWidgetsToShow.length > 0 && (
                   <div className="custom-widget-grid section-camera-grid">
-                    {sectionWidgets.map((widget) => (
-                      <div className={`custom-widget-wrap widget-width-${widget.width || 2}`} style={{ '--widget-height': widget.height || 3 }} key={widget.id}>
-                        <MetricWidget widget={{ ...widget, dashboardType: layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} />
+                    {sectionWidgetsToShow.map((widget) => (
+                      <div className={`custom-widget-wrap widget-width-${widget.width || 2}`} style={{ '--widget-height': widget.height || 3, ...(widgetGridPlacement(widget) || {}) }} key={widget.id}>
+                        <MetricWidget widget={{ ...widget, dashboardType: layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} alerts={dashboard.alerts} onAcknowledge={acknowledgeAlert} canAcknowledge={authUser?.role !== 'view'} updatedAt={dashboard.updatedAt} />
                         {canEditThisDashboard && <div className="widget-controls" role="group" aria-label={`Controles de ${widget.title}`}>
                           {canManageWidgets && <><button type="button" onClick={() => configureWidget(widget)} aria-label={`Configurar ${widget.title}`} title="Configurar"><Icon name="edit" size={13} /></button><span className="widget-control-divider" /></>}
                           {canManageWidgets && <>

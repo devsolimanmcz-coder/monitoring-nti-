@@ -286,7 +286,7 @@ export default function TopologyMap({
   return (
     <section
       className={`topology-map${kioskMode ? ' topology-map-kiosk' : ''}`}
-      style={kioskMode ? { height: `${kioskMapHeight}vh`, minHeight: 320 } : { height }}
+      style={kioskMode ? { height: `${kioskMapHeight}vh`, minHeight: 240 } : { height }}
       aria-label="Mapa interativo de topologia de rede"
     >
       <ReactFlow
@@ -316,8 +316,11 @@ export default function TopologyMap({
         defaultEdgeOptions={defaultEdgeOptions}
         fitView
         minZoom={0.15}
-        maxZoom={1.5}
-        fitViewOptions={{ padding: 0.18, maxZoom: 1 }}
+        maxZoom={4}
+        /* O fit pode dar zoom IN quando o mapa tem poucos blocos (ex.: seções
+           com 4 nós), para os blocos encaixarem na área da tela; com mapas
+           grandes o zoom continua saindo para enquadrar tudo. */
+        fitViewOptions={{ padding: 0.18, maxZoom: 4 }}
         panOnDrag
         zoomOnScroll
       >

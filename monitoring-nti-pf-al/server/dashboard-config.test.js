@@ -455,6 +455,7 @@ test('persists a camera widget without requiring a Zabbix item', async () => {
     cameraUrl: 'http://10.82.7.226/video.mjpg',
     width: 2,
     height: 3,
+    col: null,
     mapSizePx: 80,
     mapCols: 4,
     mapRows: 4,
@@ -494,12 +495,48 @@ test('persists resizable dashboard widgets and host cards', async () => {
   })
 })
 
-test('rejects widgets assigned to non-consumption sections', async () => {
+test('persists explicit widget column placement and clamps it to the grid', async () => {
+  const saved = await saveDashboardConfig(configWithWidget({ col: 2 }))
+  assert.equal(saved.dashboards[0].widgets[0].col, 2)
+
+  const auto = await saveDashboardConfig(configWithWidget({}))
+  assert.equal(auto.dashboards[0].widgets[0].col, null)
+
+  const clamped = await saveDashboardConfig(configWithWidget({ col: 4, width: 3 }))
+  assert.equal(clamped.dashboards[0].widgets[0].col, 2)
+
+  await assert.rejects(
+    saveDashboardConfig(configWithWidget({ col: 7 })),
+    /coluna inicial do indicador deve estar entre 1 e 4/,
+  )
+})
+
+test('persists chart line width and clamps it to a sane range', async () => {
+  const saved = await saveDashboardConfig(configWithWidget({ lineWidth: 5 }))
+  assert.equal(saved.dashboards[0].widgets[0].lineWidth, 5)
+
+  const clamped = await saveDashboardConfig(configWithWidget({ lineWidth: 99 }))
+  assert.equal(clamped.dashboards[0].widgets[0].lineWidth, 8)
+
+  const below = await saveDashboardConfig(configWithWidget({ lineWidth: 0 }))
+  assert.equal(below.dashboards[0].widgets[0].lineWidth, 1)
+
+  const defaulted = await saveDashboardConfig(configWithWidget({}))
+  assert.equal(defaulted.dashboards[0].widgets[0].lineWidth, 2)
+})
+
+test('accepts timeseries widgets in non-consumption sections but keeps other types restricted', async () => {
   const config = configWithWidget({ sectionId: 'network' })
   config.dashboards[0].sections = [{ id: 'network', title: 'Rede', kind: 'icmp' }]
 
+  const saved = await saveDashboardConfig(config)
+  assert.equal(saved.dashboards[0].widgets[0].sectionId, 'network')
+
+  const metric = configWithWidget({ sectionId: 'network', type: 'metric' })
+  metric.dashboards[0].sections = [{ id: 'network', title: 'Rede', kind: 'icmp' }]
+
   await assert.rejects(
-    saveDashboardConfig(config),
+    saveDashboardConfig(metric),
     /Indicadores só podem ser associados a seções de consumo válidas/,
   )
 })

@@ -6,6 +6,11 @@ import { getApplicationDatabase, initializeApplicationDatabase } from './app-dat
 
 const scrypt = promisify(scryptCallback)
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000
+// Sessão deslizante: a TV consulta os dados a cada 30 segundos e a
+// validade é renovada assim que resta menos de um quarto do TTL. A tela
+// continua autenticada 24/7; só uma pausa longa (mais de 6 horas sem
+// nenhum request) obriga novo login.
+const SESSION_REFRESH_THRESHOLD_MS = SESSION_TTL_MS / 4
 const MAX_LOGIN_ATTEMPTS = 5
 const LOGIN_LOCK_MS = 15 * 60 * 1000
 const dataDirectory = path.resolve(process.env.APP_DATA_DIR || 'data')
@@ -365,12 +370,24 @@ export function getAuthenticatedUser(token) {
   if (!session) return null
   if (session.expiresAt <= Date.now()) {
     sessions.delete(tokenHash)
+    deletePersistedSessions([tokenHash]).catch((error) => {
+      console.error('Limpeza da sessão expirada falhou:', error.message)
+    })
     return null
   }
   const user = users.find((entry) => entry.id === session.userId && !entry.disabled)
   if (!user) {
     sessions.delete(tokenHash)
     return null
+  }
+  // Renova a validade enquanto a tela segue enviando requests. A escrita no
+  // banco só ocorre perto do vencimento, para o polling de 30 segundos não
+  // gerar um update por request.
+  if (session.expiresAt - Date.now() < SESSION_REFRESH_THRESHOLD_MS) {
+    session.expiresAt = Date.now() + SESSION_TTL_MS
+    persistSession(tokenHash, session).catch((error) => {
+      console.error('Renovação da sessão falhou:', error.message)
+    })
   }
   return publicUser(user)
 }

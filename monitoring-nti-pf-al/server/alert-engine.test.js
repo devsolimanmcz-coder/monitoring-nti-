@@ -49,6 +49,7 @@ test('keeps acknowledgement separate from recovery and detects resource threshol
   evaluateAlerts(config, snapshot, 500_000)
   assert.equal(config.alerts.length, 3)
   assert.ok(config.alerts.every((alert) => alert.severity === 'critical'))
+  assert.ok(config.alerts.every((alert) => alert.acknowledgedBy === null))
 
   config.alerts[0].status = 'acknowledged'
   config.alerts[0].acknowledgedAt = new Date(501_000).toISOString()

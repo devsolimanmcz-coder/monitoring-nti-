@@ -606,11 +606,13 @@ app.post('/api/alerts/:alertId/acknowledge', requireAuth, requireRole('administr
       if (alert.status === 'active') {
         alert.status = 'acknowledged'
         alert.acknowledgedAt = new Date().toISOString()
+        alert.acknowledgedBy = request.authUser.username
         config.alertEvents.push({
           id: `${Date.now()}-${alert.id}`,
           alertId: alert.id,
           action: 'acknowledged',
-          message: 'Alerta reconhecido pelo operador.',
+          by: request.authUser.username,
+          message: `Alerta reconhecido por ${request.authUser.username}.`,
           at: alert.acknowledgedAt,
         })
       }
@@ -844,7 +846,9 @@ await initializeApplicationDatabase()
 await initializeAuthStore()
 await readDashboardConfig()
 
-const server = app.listen(port, host, () => {
+// Exportado para os testes integracionais (que sobem a API em porta
+// efêmera e fecham o servidor no final); em produção o listen é idêntico.
+export const server = app.listen(port, host, () => {
   console.log(`API de monitoramento disponível em http://${host}:${port}`)
 })
 

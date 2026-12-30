@@ -125,6 +125,7 @@ export function evaluateAlerts(config, snapshot, now = Date.now()) {
       startedAt: new Date(firstSeen).toISOString(),
       lastOccurrence: nowIso,
       acknowledgedAt: null,
+      acknowledgedBy: null,
       resolvedAt: null,
     }
     alerts.push(created)

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { after, test } from 'node:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -115,4 +116,36 @@ test('prevents an administrator from removing their own access or the final admi
     requesterId: administrator.id,
   }, new Set()), /próprio acesso/)
   await assert.rejects(deleteUser(administrator.id, 'another-admin'), /pelo menos uma conta administradora/)
+})
+
+test('keeps the session alive for an active screen and drops it after a long idle gap', async (t) => {
+  const session = await authenticateUser('NTI', 'senha-inicial-segura-123', '127.0.0.7')
+  const tokenHash = createHash('sha256').update(session.token).digest('hex')
+  const readExpiry = async () => {
+    const [rows] = await testDatabase.query(
+      'SELECT token_hash, user_id, expires_at FROM app_sessions',
+    )
+    return rows.find((row) => row.token_hash === tokenHash)?.expires_at
+  }
+  const settle = () => new Promise((resolve) => setImmediate(resolve))
+  const initialExpiry = await readExpiry()
+  const hourMs = 60 * 60 * 1000
+
+  // A TV faz poll a cada 30 segundos: 1h antes do vencimento (dentro do
+  // limiar de renovação) o request desliza a validade para 8h à frente.
+  t.mock.timers.enable({ apis: ['Date'], now: initialExpiry - hourMs })
+  assert.equal(getAuthenticatedUser(session.token).username, 'nti')
+  await settle()
+  const slidExpiry = await readExpiry()
+  assert.equal(slidExpiry, initialExpiry + 7 * hourMs)
+
+  // Sem tráfego até passar o novo vencimento a sessão expira e é limpa.
+  t.mock.timers.setTime(slidExpiry + 60 * 1000)
+  assert.equal(getAuthenticatedUser(session.token), null)
+  await settle()
+  const [remaining] = await testDatabase.query(
+    'SELECT token_hash, user_id, expires_at FROM app_sessions',
+  )
+  assert.equal(remaining.some((row) => row.token_hash === tokenHash), false)
+  t.mock.timers.reset()
 })

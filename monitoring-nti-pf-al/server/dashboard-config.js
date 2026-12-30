@@ -77,7 +77,7 @@ export const DEFAULT_DASHBOARD_CONFIG = {
 }
 
 const allowedKinds = new Set(['icmp', 'servers', 'consumption', 'ups', 'topology'])
-const allowedWidgets = new Set(['metric', 'timeseries', 'availability', 'gauge', 'table', 'icmp', 'server', 'alerts', 'camera', 'ups'])
+const allowedWidgets = new Set(['metric', 'timeseries', 'availability', 'gauge', 'table', 'icmp', 'server', 'alerts', 'incidents', 'camera', 'ups'])
 const topologyDeviceKinds = new Set(['link', 'switch', 'router', 'vm', 'computer'])
 
 function normalizeWidgetGeometry(widget) {
@@ -98,11 +98,20 @@ function normalizeWidgetGeometry(widget) {
     || (mapY !== null && (!Number.isSafeInteger(mapY) || mapY < 0 || mapY > 1000000))) {
     throw new Error('A posição do indicador no mapa deve usar coordenadas em pixels válidas.')
   }
+  const width = [1, 2, 3, 4].includes(Number(widget.width)) ? Number(widget.width) : widget.type === 'incidents' ? 4 : 1
+  const height = Number.isInteger(Number(widget.height)) && Number(widget.height) >= 1 && Number(widget.height) <= 8
+    ? Number(widget.height)
+    : widget.type === 'ups' ? 3 : widget.type === 'timeseries' || widget.type === 'incidents' ? 2 : 1
+  // Coluna inicial explícita (estilo Grafana): null = posição automática da grade
+  let col = widget.col == null ? null : Number(widget.col)
+  if (col !== null && (!Number.isInteger(col) || col < 1 || col > 4)) {
+    throw new Error('A coluna inicial do indicador deve estar entre 1 e 4.')
+  }
+  if (col !== null) col = Math.min(col, 5 - width)
   return {
-    width: [1, 2, 3, 4].includes(Number(widget.width)) ? Number(widget.width) : 1,
-    height: Number.isInteger(Number(widget.height)) && Number(widget.height) >= 1 && Number(widget.height) <= 8
-      ? Number(widget.height)
-      : widget.type === 'ups' ? 3 : widget.type === 'timeseries' ? 2 : 1,
+    width,
+    height,
+    col,
     mapSizePx,
     mapCols,
     mapRows,
@@ -202,6 +211,24 @@ function normalizeDashboard(dashboard) {
         ...geometry,
       }
     }
+    if (widget.type === 'incidents') {
+      const sectionId = typeof widget.sectionId === 'string' ? widget.sectionId : ''
+      if (widget.sectionId !== undefined && (!sectionId || !sectionIds.has(sectionId))) {
+        throw new Error('O indicador de incidentes deve ser associado a uma seção válida do painel.')
+      }
+      const limit = Number.isInteger(Number(widget.limit)) && Number(widget.limit) >= 1 && Number(widget.limit) <= 200
+        ? Number(widget.limit)
+        : 30
+      return {
+        id: widget.id.slice(0, 80),
+        title: widget.title.trim(),
+        type: 'incidents',
+        ...(sectionId ? { sectionId } : {}),
+        includeResolved: widget.includeResolved === true,
+        limit,
+        ...geometry,
+      }
+    }
     if (!Number.isInteger(Number(widget.itemId)) || Number(widget.itemId) <= 0) {
       throw new Error('Cada indicador precisa referenciar um item monitorado válido.')
     }
@@ -219,6 +246,12 @@ function normalizeDashboard(dashboard) {
     if (!['15m', '1h', '3h', '6h', '24h', '7d', '30d'].includes(range)) {
       throw new Error('Período de histórico inválido para o indicador.')
     }
+    // Cores por série (posicionais, alinhadas aos itemIds): hex ou vazio = padrão
+    const seriesColors = widget.type === 'timeseries' && Array.isArray(widget.seriesColors)
+      ? widget.seriesColors.slice(0, 8).map((color) => (
+          typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : ''
+        ))
+      : []
     const itemMetadata = Array.isArray(widget.items) ? widget.items : [{
       itemId: widget.itemId,
       hostId: widget.hostId,
@@ -242,8 +275,11 @@ function normalizeDashboard(dashboard) {
     const section = sections.find((item) => item.id === sectionId)
     const topologySectionWidget = section?.kind === 'topology'
       && ['availability', 'timeseries'].includes(widget.type)
+    // Gráficos temporais podem entrar em qualquer seção válida (ex.: consumo
+    // de link dentro da seção de rede); os demais tipos ficam nas de
+    // consumo/mapa ou sem seção.
     if (widget.sectionId !== undefined
-      && (!sectionId || (section?.kind !== 'consumption' && !topologySectionWidget))) {
+      && (!sectionId || (section?.kind !== 'consumption' && !topologySectionWidget && widget.type !== 'timeseries'))) {
       throw new Error('Indicadores só podem ser associados a seções de consumo válidas.')
     }
     return {
@@ -252,6 +288,18 @@ function normalizeDashboard(dashboard) {
       type: widget.type,
       ...(widget.type === 'availability' && (dashboard.type === 'topology' || topologySectionWidget)
         ? { deviceKind: topologyDeviceKinds.has(widget.deviceKind) ? widget.deviceKind : 'computer' }
+        : {}),
+      ...(widget.type === 'timeseries'
+        ? {
+            yGapPct: Number.isFinite(Number(widget.yGapPct))
+              ? Math.max(0, Math.min(100, Number(widget.yGapPct)))
+              : 15,
+            fillCurve: widget.fillCurve !== false,
+            lineWidth: Number.isFinite(Number(widget.lineWidth))
+              ? Math.max(1, Math.min(8, Number(widget.lineWidth)))
+              : 2,
+            ...(seriesColors.some((color) => color !== '') ? { seriesColors } : {}),
+          }
         : {}),
       ...(sectionId ? { sectionId } : {}),
       range,
@@ -723,12 +771,11 @@ export function mergeImportedConfig(currentValue, incomingValue, mode) {
 
 export function updateDashboardConfig(updater) {
   const operation = updateQueue.then(async () => {
-    // Caminho rápido: se o updater não altera a configuração em memória,
-    // nenhuma leitura nem escrita no banco é necessária.
-    if (cachedConfig) {
-      const candidate = normalizeConfig(await updater(structuredClone(cachedConfig)))
-      if (configsEqual(candidate, cachedConfig)) return candidate
-    }
+    // Sempre lê do banco com lock em linha: o cache em memória pode estar
+    // desatualizado (reconhecimento de alerta, outro processo ou restart do
+    // servidor), e o "caminho rápido" anterior devolvia o cache sem ler o
+    // banco — perdendo reconhecimentos feitos em outro momento. A escrita só
+    // acontece quando o updater realmente altera o estado persistido.
     await initializeApplicationDatabase()
     const database = getApplicationDatabase()
     const connection = await database.getConnection()
@@ -749,8 +796,13 @@ export function updateDashboardConfig(updater) {
           'SELECT payload FROM app_dashboard_config WHERE config_id = 1 FOR UPDATE',
         )
       const current = normalizeConfig(JSON.parse(currentRows[0].payload))
+      // O updater pode alterar o estado em place (reconhecimento de alerta,
+      // motor de alertas); a comparação precisa do snapshot de antes da
+      // mutação — comparando `updated` com `current` já alterado, os dois
+      // lados serializam idênticos e a escrita é pulada para sempre.
+      const persistedState = JSON.stringify(current)
       const updated = normalizeConfig(await updater(current))
-      if (!configsEqual(updated, current)) {
+      if (JSON.stringify(updated) !== persistedState) {
         await connection.execute(
           'UPDATE app_dashboard_config SET payload = ? WHERE config_id = 1',
           [JSON.stringify(updated)],
