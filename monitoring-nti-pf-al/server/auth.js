@@ -5,11 +5,12 @@ import path from 'node:path'
 import { getApplicationDatabase, initializeApplicationDatabase } from './app-database.js'
 
 const scrypt = promisify(scryptCallback)
-const SESSION_TTL_MS = 8 * 60 * 60 * 1000
-// Sessão deslizante: a TV consulta os dados a cada 30 segundos e a
-// validade é renovada assim que resta menos de um quarto do TTL. A tela
-// continua autenticada 24/7; só uma pausa longa (mais de 6 horas sem
-// nenhum request) obriga novo login.
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
+// Sistema de monitoramento: as telas (TV em kiosk e operadores) ficam
+// logadas 24/7 — a validade é renovada a cada request (a TV consulta os
+// dados a cada 30 s) assim que resta menos de um quarto do TTL. O
+// vencimento só atinge token totalmente abandonado por semanas (limpeza
+// de sessões velhas), nunca uma tela ativa.
 const SESSION_REFRESH_THRESHOLD_MS = SESSION_TTL_MS / 4
 const MAX_LOGIN_ATTEMPTS = 5
 const LOGIN_LOCK_MS = 15 * 60 * 1000
