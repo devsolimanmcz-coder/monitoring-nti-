@@ -40,6 +40,20 @@ import {
 } from './app-database.js'
 import { fetchDashboardData } from './zabbix-dashboard.js'
 
+// Proteção "sempre no ar": esta API alimenta a TV e roda sob `node --watch`,
+// que NÃO reinicia o processo após um crash (ele fica esperando mudança de
+// arquivo). Por isso uma falha isolada — tipicamente um timeout do banco
+// Zabbix que vira rejection sem tratamento — não pode derrubar o processo
+// inteiro. Registramos os handlers ANTES de qualquer await/startup para
+// pegar também o que explodir na inicialização: logamos com destaque e
+// seguimos servindo (a TV prefere dados parciais a uma tela morta).
+process.on('unhandledRejection', (reason) => {
+  console.error('Promise rejeitada sem tratamento (API segue no ar):', reason?.stack || reason)
+})
+process.on('uncaughtException', (error) => {
+  console.error('Exceção não capturada (API segue no ar):', error?.stack || error)
+})
+
 const app = express()
 app.use(express.json({ limit: '1mb' }))
 app.use(compression())
