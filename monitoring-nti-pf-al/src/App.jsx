@@ -2076,6 +2076,13 @@ function App() {
           || dashboards.find((item) => item.id === payload.activeDashboardId)
           || dashboards[0]
         if (!active) {
+          if (!authUser) {
+            // Anônimo: o painel pedido é privado (ou não existe) e não há
+            // nenhum público para abrir — login é necessário.
+            markLoginIntent()
+            window.location.hash = '#/login'
+            return
+          }
           if (dashboards.length === 0 && authUser?.role === 'view') {
             // Conta ainda sem painéis visíveis: entra na biblioteca vazia,
             // onde é liberado o botão para criar o primeiro painel.
@@ -2390,14 +2397,18 @@ function App() {
           window.location.hash = '#/login'
           return
         }
-        setPage(nextPage || 'overview')
         if (dashboardId && config) {
           const selected = config.dashboards.find((item) => item.id === dashboardId)
-          if (selected) {
-            setLayout({ ...selected, widgets: resolveLayoutMapPositions(selected) })
-            setConfig((current) => ({ ...current, activeDashboardId: selected.id }))
+          if (!selected) {
+            // Painel privado (ou inexistente): anônimo precisa de login.
+            markLoginIntent()
+            window.location.hash = '#/login'
+            return
           }
+          setLayout({ ...selected, widgets: resolveLayoutMapPositions(selected) })
+          setConfig((current) => ({ ...current, activeDashboardId: selected.id }))
         }
+        setPage(nextPage || 'overview')
         return
       }
       if (authUser.role === 'view') {
@@ -2428,9 +2439,17 @@ function App() {
 
   useEffect(() => {
     if (!authUser) {
+      // Anônimo navega apenas entre dashboards e painéis públicos; as
+      // páginas legadas de operação e o gerenciamento exigem login.
+      // (Espera o config carregar: no mount inicial a página ainda é o
+      // padrão 'overview' e o roteamento do config decide o destino.)
       if (page === 'settings' || page === 'users') {
         markLoginIntent()
         window.location.hash = '#/login'
+        return
+      }
+      if (layoutLoaded && !['dashboard', 'dashboards', 'login', 'unauthorized'].includes(page)) {
+        window.location.hash = '#/dashboards'
       }
       return
     }
@@ -2450,7 +2469,7 @@ function App() {
     }
     if (page === 'users' && !isAdministrator) window.location.hash = '#/overview'
     if (page === 'settings' && !isAdministrator) window.location.hash = '#/overview'
-  }, [authUser, isAdministrator, page])
+  }, [authUser, isAdministrator, page, layoutLoaded])
 
   // URL salva em rota de autenticação (a TV pode abrir direto em #/login):
   // sem intenção explícita de entrar, o visitante anônimo vai ao painel —
@@ -2482,9 +2501,10 @@ function App() {
 
   useEffect(() => {
     if (!kioskMode || kioskPaused || !config?.preferences.kiosk.rotationEnabled) return undefined
-    const rotationIds = config.preferences.kiosk.dashboardIds.length
+    const rotationIds = (config.preferences.kiosk.dashboardIds.length
       ? config.preferences.kiosk.dashboardIds
       : config.dashboards.map((item) => item.id)
+    ).filter((id) => config.dashboards.some((item) => item.id === id))
     if (rotationIds.length < 2) return undefined
     const interval = window.setInterval(() => {
       const currentIndex = rotationIds.indexOf(layout.id)
@@ -3332,9 +3352,9 @@ function App() {
 
         <div className="nav-label">MONITORAMENTO</div>
         <nav className="main-nav" aria-label="Navegação principal">
-          {authUser?.role !== 'view' && <a className={`nav-link ${page === 'overview' ? 'active' : ''}`} href="#/overview"><Icon name="dashboard" /><span>Visão geral</span><span className="nav-active-mark" /></a>}
+          {authUser && authUser.role !== 'view' && <a className={`nav-link ${page === 'overview' ? 'active' : ''}`} href="#/overview"><Icon name="dashboard" /><span>Visão geral</span><span className="nav-active-mark" /></a>}
           <a className={`nav-link ${page === 'dashboards' || page === 'dashboard' ? 'active' : ''}`} href="#/dashboards"><Icon name="dashboard" /><span>Painéis</span><span className="nav-count">{config?.dashboards.length ?? '—'}</span></a>
-          {authUser?.role !== 'view' && <>
+          {authUser && authUser.role !== 'view' && <>
             <a className={`nav-link ${page === 'connectivity' ? 'active' : ''}`} href="#/connectivity"><Icon name="network" /><span>Conectividade</span><span className="nav-count">{dashboard.icmp.length || '—'}</span></a>
             <a className={`nav-link ${page === 'servers' ? 'active' : ''}`} href="#/servers"><Icon name="server" /><span>Servidores</span><span className="nav-count">{dashboard.servers.length || '—'}</span></a>
             <a className={`nav-link ${page === 'ups' ? 'active' : ''}`} href="#/ups"><Icon name="battery" /><span>Nobreaks</span><span className="nav-count">{dashboard.ups.length || '—'}</span></a>
@@ -3841,7 +3861,8 @@ function App() {
                 title={`${alert.hostName}: ${alert.description}`}
                 onClick={() => {
                   setAlertCenterOpen(false)
-                  window.location.hash = authUser?.role === 'view'
+                  if (!authUser) return
+                  window.location.hash = authUser.role === 'view'
                     ? `#/dashboard/${authUser.dashboardIds[0]}`
                     : '#/alerts'
                 }}
@@ -3852,7 +3873,7 @@ function App() {
               </button>
             )) : <p className="global-alert-empty">Nenhum alerta ativo no momento.</p>}
           </div>
-          {authUser?.role !== 'view' && <a className="global-alert-footer" href="#/alerts" onClick={() => setAlertCenterOpen(false)}>Abrir central de alertas <span>→</span></a>}
+          {authUser && authUser.role !== 'view' && <a className="global-alert-footer" href="#/alerts" onClick={() => setAlertCenterOpen(false)}>Abrir central de alertas <span>→</span></a>}
         </section>,
         document.body,
       )}
@@ -3863,7 +3884,8 @@ function App() {
             type="button"
             onClick={() => {
               setAlertToast(null)
-              window.location.hash = authUser?.role === 'view'
+              if (!authUser) return
+              window.location.hash = authUser.role === 'view'
                 ? `#/dashboard/${authUser.dashboardIds[0]}`
                 : '#/alerts'
             }}

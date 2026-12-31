@@ -140,16 +140,40 @@ function filteredConfigForUser(config, user) {
   }
 }
 
+// Anônimo (sem login) enxerga apenas painéis públicos: painel privado
+// exige conta autenticada. Os ids padrão são ajustados para um painel
+// visível, senão o cliente cairia num painel que não consegue abrir.
+function configForAnonymous(config) {
+  const dashboards = (config.dashboards || []).filter((item) => item.visibility !== 'private')
+  if (dashboards.length === (config.dashboards || []).length) return config
+  if (!dashboards.length) {
+    return { ...config, dashboards: [], activeDashboardId: '', defaultDashboardId: '' }
+  }
+  return {
+    ...config,
+    dashboards,
+    activeDashboardId: dashboards.some((item) => item.id === config.activeDashboardId)
+      ? config.activeDashboardId
+      : dashboards[0].id,
+    defaultDashboardId: dashboards.some((item) => item.id === config.defaultDashboardId)
+      ? config.defaultDashboardId
+      : dashboards[0].id,
+  }
+}
+
 async function userCanReadHistoryItems(user, itemIds) {
-  // Anônimo (navegação pública) lê qualquer item; a restrição vale só
-  // para contas com papel de visualização.
-  if (!user || user.role !== 'view') return true
+  // Anônimo (navegação pública) lê apenas itens de painéis públicos;
+  // contas com papel de visualização, também os painéis atribuídos ou
+  // criados por elas. Demais papéis leem qualquer item.
+  if (user && user.role !== 'view') return true
   const config = await readDashboardConfig()
   const permittedIds = new Set(config.dashboards
     .filter((dashboard) => (
-      dashboard.visibility === 'public'
-      || dashboard.ownerId === user.id
-      || user.dashboardIds.includes(dashboard.id)
+      user
+        ? dashboard.visibility === 'public'
+          || dashboard.ownerId === user.id
+          || user.dashboardIds.includes(dashboard.id)
+        : dashboard.visibility === 'public'
     ))
     .flatMap((dashboard) => [
       ...dashboard.widgets.flatMap((widget) => widget.itemIds || [widget.itemId]),
@@ -314,12 +338,13 @@ app.get('/api/health', async (_request, response) => {
 })
 
 // Ler o layout dos painéis é público (navegar não exige login); havendo
-// sessão, aplica-se o filtro por conta. Alterar continua exigindo login.
+// sessão, aplica-se o filtro por conta. Anônimo vê apenas painéis
+// públicos — painel privado exige login. Alterar continua exigindo login.
 app.get('/api/dashboard-config', async (request, response) => {
   try {
     const fullConfig = await readDashboardConfig()
     const user = getAuthenticatedUser(readSessionToken(request))
-    const config = user ? filteredConfigForUser(fullConfig, user) : fullConfig
+    const config = user ? filteredConfigForUser(fullConfig, user) : configForAnonymous(fullConfig)
     if (!config) {
       // Conta sem nenhum painel visível ainda: devolve uma configuração
       // válida e vazia para que o usuário possa criar o próprio painel.
@@ -790,10 +815,13 @@ app.get('/api/dashboard', async (request, response) => {
       alertEvents: savedConfig.alertEvents,
       preferences: savedConfig.preferences,
     }
-    if (request.authUser && request.authUser.role !== 'administrator') {
-      // Sem painéis visíveis a lista de permissões fica vazia: todos os
-      // dados são filtrados e o usuário trabalha com painéis vazios.
-      const dashboards = filteredConfigForUser(savedConfig, request.authUser)?.dashboards || []
+    if (!request.authUser || request.authUser.role !== 'administrator') {
+      // Anônimo: somente dados dos painéis públicos. Demais contas:
+      // painéis públicos, próprios e atribuídos. Sem painéis visíveis a
+      // lista de permissões fica vazia: todos os dados são filtrados.
+      const dashboards = request.authUser
+        ? filteredConfigForUser(savedConfig, request.authUser)?.dashboards || []
+        : configForAnonymous(savedConfig).dashboards
       const permittedKinds = new Set(dashboards.flatMap((item) => item.sections.map((section) => section.kind)))
       const permittedHosts = new Set(dashboards.flatMap((item) => item.widgets.flatMap((widget) => [
         widget.hostName,
