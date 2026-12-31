@@ -595,6 +595,10 @@ function IncidentsWidget({ widget, alerts = [], onAcknowledge, canAcknowledge, u
   ), [alerts])
   const criticalCount = activeAlerts.filter((alert) => alert.severity === 'critical').length
   const warningCount = activeAlerts.length - criticalCount
+  // Relógio de exibição: a duração dos alertas em aberto recalcula a cada
+  // render (os dados atualizam periodicamente). Leitura pura o bastante —
+  // sem SSR/hidratação nesta SPA.
+  // eslint-disable-next-line react-hooks/purity
   const now = Date.now()
 
   const handleAcknowledge = (alert) => {
@@ -1420,7 +1424,7 @@ let loginIntentFallback = false
 function hasLoginIntent() {
   try {
     if (window.sessionStorage.getItem(LOGIN_INTENT_STORAGE_KEY) === '1') return true
-  } catch (storageError) {
+  } catch {
     // sessionStorage indisponível: usa o fallback em memória.
   }
   return loginIntentFallback
@@ -1429,7 +1433,7 @@ function markLoginIntent() {
   loginIntentFallback = true
   try {
     window.sessionStorage.setItem(LOGIN_INTENT_STORAGE_KEY, '1')
-  } catch (storageError) {
+  } catch {
     // ignorado: o fallback em memória já foi marcado acima
   }
 }
@@ -1437,7 +1441,7 @@ function clearLoginIntent() {
   loginIntentFallback = false
   try {
     window.sessionStorage.removeItem(LOGIN_INTENT_STORAGE_KEY)
-  } catch (storageError) {
+  } catch {
     // ignorado: o fallback em memória já foi limpo acima
   }
 }
@@ -1485,30 +1489,6 @@ function LoginScreen({ onLogin, loading, error }) {
         <button className="dialog-submit login-submit" type="submit" disabled={loading}>{loading ? 'Entrando...' : 'Entrar'}</button>
         <small className="login-footnote">Acesso monitorado · NTIBIX</small>
       </form>
-    </main>
-  )
-}
-
-function UnauthorizedScreen({ onLoginRoute, noAssignedDashboards = false, onLogout }) {
-  useEffect(() => {
-    if (noAssignedDashboards) return undefined
-    const timeout = window.setTimeout(onLoginRoute, 1400)
-    return () => window.clearTimeout(timeout)
-  }, [noAssignedDashboards, onLoginRoute])
-
-  return (
-    <main className="login-screen">
-      <section className="login-card unauthorized-card" role="status">
-        <span className="unauthorized-icon"><Icon name="shield" size={24} /></span>
-        <div className="eyebrow"><span className="eyebrow-line" />ACESSO PROTEGIDO · NTI</div>
-        <h1>{noAssignedDashboards ? 'Acesso ainda não atribuído' : 'Acesso não autorizado'}</h1>
-        <p>{noAssignedDashboards
-          ? 'Sua conta está ativa, mas ainda não tem painéis atribuídos. Peça ao administrador que configure seu acesso.'
-          : 'Você precisa entrar para acessar esta página. Redirecionando para o login…'}</p>
-        {noAssignedDashboards
-          ? <button className="edit-panel-button" type="button" onClick={onLogout}>Sair</button>
-          : <button className="edit-panel-button" type="button" onClick={onLoginRoute}>Ir para o login</button>}
-      </section>
     </main>
   )
 }
@@ -1880,7 +1860,7 @@ function App() {
     } finally {
       if (!signal?.aborted) setLoading(false)
     }
-  }, [authUser])
+  }, [])
 
   useEffect(() => {
     if (!alertToast) return undefined
