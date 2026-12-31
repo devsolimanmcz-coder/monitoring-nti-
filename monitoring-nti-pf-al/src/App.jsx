@@ -1411,6 +1411,37 @@ const ROLE_LABELS = {
 }
 
 // Faixa de ajuste do controle de tamanho do modo apresentação (em %).
+// Intenção explícita de login: marcada pelo botão "Entrar" (e por redirecionamentos
+// de páginas administrativas). Sem ela, um visitante anônimo cuja URL esteja salva
+// em #/login ou #/unauthorized (o caso da TV) cai direto no painel — a TV nunca
+// fica presa na tela de autenticação.
+const LOGIN_INTENT_STORAGE_KEY = 'nti-login-intent'
+let loginIntentFallback = false
+function hasLoginIntent() {
+  try {
+    if (window.sessionStorage.getItem(LOGIN_INTENT_STORAGE_KEY) === '1') return true
+  } catch (storageError) {
+    // sessionStorage indisponível: usa o fallback em memória.
+  }
+  return loginIntentFallback
+}
+function markLoginIntent() {
+  loginIntentFallback = true
+  try {
+    window.sessionStorage.setItem(LOGIN_INTENT_STORAGE_KEY, '1')
+  } catch (storageError) {
+    // ignorado: o fallback em memória já foi marcado acima
+  }
+}
+function clearLoginIntent() {
+  loginIntentFallback = false
+  try {
+    window.sessionStorage.removeItem(LOGIN_INTENT_STORAGE_KEY)
+  } catch (storageError) {
+    // ignorado: o fallback em memória já foi limpo acima
+  }
+}
+
 const KIOSK_ZOOM_MIN = 90
 const KIOSK_ZOOM_MAX = 260
 const KIOSK_ZOOM_STEP = 10
@@ -1820,7 +1851,6 @@ function App() {
   })), [layout.connections, widgetHistories])
 
   const loadDashboard = useCallback(async (signal) => {
-    if (!authUser) return
     try {
       const response = await fetch('/api/dashboard', { signal })
       const payload = await parseApiResponse(response)
@@ -1853,7 +1883,7 @@ function App() {
   }, [authUser])
 
   useEffect(() => {
-    if (!alertToast || !authUser) return undefined
+    if (!alertToast) return undefined
     const timeout = window.setTimeout(() => setAlertToast(null), 10_000)
     return () => window.clearTimeout(timeout)
   }, [alertToast, authUser])
@@ -1872,14 +1902,10 @@ function App() {
       })
       .catch((requestError) => {
         if (requestError.name !== 'AbortError') {
-          console.error('Falha ao validar a sessão inicial:', requestError)
+          // Sem sessão basta seguir anônimo: navegar entre dashboards e
+          // painéis é público; o login só entra para alterar/configurar.
+          console.warn('Navegação anônima (sessão inicial não autenticada):', requestError.message)
           setAuthUser(null)
-          if (requestError.status === 401 && !['#/login', '#/unauthorized'].includes(window.location.hash.split('?')[0])) {
-            window.location.hash = '#/unauthorized'
-          } else if (requestError.status !== 401 && !window.location.hash.startsWith('#/login')) {
-            setAuthError('Não foi possível verificar sua sessão. Tente novamente.')
-            window.location.hash = '#/login'
-          }
         }
       })
       .finally(() => {
@@ -1911,6 +1937,7 @@ function App() {
       setSeenAlertIds([])
       setLastUpdated(null)
       setAuthUser(payload.user)
+      clearLoginIntent()
       const nextRoute = payload.user.role === 'view'
         ? payload.user.dashboardIds[0] ? `#/dashboard/${payload.user.dashboardIds[0]}` : '#/dashboards'
         : '#/overview'
@@ -1945,7 +1972,10 @@ function App() {
       window.location.hash = '#/login'
     }
   }, [])
-  const goToLogin = useCallback(() => { window.location.hash = '#/login' }, [])
+  const goToLogin = useCallback(() => {
+    markLoginIntent()
+    window.location.hash = '#/login'
+  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -1968,7 +1998,7 @@ function App() {
   }, [authUser, autoRefresh, refreshSeconds, loadDashboard])
 
   useEffect(() => {
-    if (!authUser || configOwnerId !== authUser.id || page !== 'dashboard' || !widgetItemIdsKey) return undefined
+    if (configOwnerId !== (authUser?.id ?? null) || page !== 'dashboard' || !widgetItemIdsKey) return undefined
     const itemsByRange = JSON.parse(widgetItemIdsKey)
     const itemKeys = Object.entries(itemsByRange).flatMap(([range, itemIds]) => itemIds.map((itemId) => `${range}:${itemId}`))
     let active = true
@@ -2032,7 +2062,6 @@ function App() {
   }, [authUser, autoRefresh, configOwnerId, page, refreshSeconds, widgetItemIdsKey])
 
   useEffect(() => {
-    if (!authUser) return undefined
     const controller = new AbortController()
     fetch('/api/dashboard-config', { signal: controller.signal })
       .then(async (response) => {
@@ -2068,7 +2097,7 @@ function App() {
         lastPersistedSnapshot.current = JSON.stringify(loadedConfig)
         lastPersistedConfig.current = loadedConfig
         setConfig(loadedConfig)
-        setConfigOwnerId(authUser.id)
+        setConfigOwnerId(authUser?.id ?? null)
         setLayout({ ...active, widgets: resolveLayoutMapPositions(active) })
         setConfigError('')
         setLayoutLoaded(true)
@@ -2287,7 +2316,7 @@ function App() {
   // "Salvar tudo" — cada tela que não tem edição pendente aplica a mudança
   // do servidor no próprio ciclo de atualização (sem F5, sem recarregar).
   useEffect(() => {
-    if (!authUser || !autoRefresh || !layoutLoaded) return undefined
+    if (!autoRefresh || !layoutLoaded) return undefined
     let active = true
     const poll = async () => {
       if (configSyncBusy.current || configSavePendingRef.current > 0) return
@@ -2354,11 +2383,21 @@ function App() {
     const onHashChange = () => {
       const [nextPage, dashboardId] = window.location.hash.slice(2).split('/')
       if (!authUser) {
-        if (nextPage !== 'login' && nextPage !== 'unauthorized') {
-          window.location.hash = '#/unauthorized'
+        // Anônimo navega livre entre dashboards e painéis; páginas
+        // administrativas (configurações/usuários) exigem login.
+        if (nextPage === 'settings' || nextPage === 'users') {
+          markLoginIntent()
+          window.location.hash = '#/login'
           return
         }
-        setPage(nextPage || 'login')
+        setPage(nextPage || 'overview')
+        if (dashboardId && config) {
+          const selected = config.dashboards.find((item) => item.id === dashboardId)
+          if (selected) {
+            setLayout({ ...selected, widgets: resolveLayoutMapPositions(selected) })
+            setConfig((current) => ({ ...current, activeDashboardId: selected.id }))
+          }
+        }
         return
       }
       if (authUser.role === 'view') {
@@ -2388,7 +2427,13 @@ function App() {
   }, [authUser, config])
 
   useEffect(() => {
-    if (!authUser) return
+    if (!authUser) {
+      if (page === 'settings' || page === 'users') {
+        markLoginIntent()
+        window.location.hash = '#/login'
+      }
+      return
+    }
     if (authUser.role === 'view' && !authUser.dashboardIds.length) {
       if (page !== 'dashboards') window.location.hash = '#/dashboards'
       return
@@ -2407,14 +2452,26 @@ function App() {
     if (page === 'settings' && !isAdministrator) window.location.hash = '#/overview'
   }, [authUser, isAdministrator, page])
 
+  // URL salva em rota de autenticação (a TV pode abrir direto em #/login):
+  // sem intenção explícita de entrar, o visitante anônimo vai ao painel —
+  // a TV nunca fica pedindo login sozinha.
+  useEffect(() => {
+    if (authUser) return
+    const route = window.location.hash.split('?')[0]
+    if (route !== '#/login' && route !== '#/unauthorized') return
+    if (hasLoginIntent()) return
+    if (config?.activeDashboardId) window.location.hash = `#/dashboard/${config.activeDashboardId}`
+  }, [authUser, config])
+
   useEffect(() => {
     if (!authUser) return undefined
     const interval = window.setInterval(async () => {
       try {
         const response = await fetch('/api/auth/me')
         if (response.status === 401) {
+          // Sessão expirou: a tela continua navegando de forma anônima
+          // (leitura é pública). Só páginas administrativas exigem login.
           setAuthUser(null)
-          window.location.hash = '#/unauthorized'
         }
       } catch (requestError) {
         console.error('Falha ao validar a sessão:', requestError)
@@ -2980,7 +3037,7 @@ function App() {
   )).length
     + dashboard.servers.filter((server) => server.status_text === 'ONLINE').length
   const activeAlerts = dashboard.alerts.filter((item) => item.status !== 'resolved')
-  const seenAlertIdSet = new Set([...seenAlertIds, ...readSeenAlertIds(authUser?.id)])
+  const seenAlertIdSet = new Set([...seenAlertIds, ...readSeenAlertIds(authUser?.id ?? 'anonimo')])
   const unreadAlertCount = activeAlerts.filter((alert) => !seenAlertIdSet.has(alert.id)).length
   const sortedActiveAlerts = [...activeAlerts].sort((first, second) => (
     (first.severity === 'critical' ? 0 : 1) - (second.severity === 'critical' ? 0 : 1)
@@ -3026,7 +3083,7 @@ function App() {
   function toggleAlertCenter() {
     const open = !alertCenterOpen
     if (open) {
-      const storageKey = `nti-seen-alerts:${authUser.id}`
+      const storageKey = `nti-seen-alerts:${authUser?.id ?? 'anonimo'}`
       let storedIds = seenAlertIds
       try {
         const savedIds = JSON.parse(window.localStorage.getItem(storageKey) || '[]')
@@ -3148,7 +3205,7 @@ function App() {
           }
         } : undefined}
       >
-        <MetricWidget widget={{ ...widget, dashboardType: isTopology ? 'topology' : layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} alerts={dashboard.alerts} onAcknowledge={acknowledgeAlert} canAcknowledge={authUser?.role !== 'view'} updatedAt={dashboard.updatedAt} />
+        <MetricWidget widget={{ ...widget, dashboardType: isTopology ? 'topology' : layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} alerts={dashboard.alerts} onAcknowledge={acknowledgeAlert} canAcknowledge={authUser ? authUser.role !== 'view' : false} updatedAt={dashboard.updatedAt} />
         {canEditThisDashboard && <div className={`widget-controls nodrag ${canManageWidgets ? '' : 'moderator-controls'}`} role="group" aria-label={`Controles de ${widget.title}`}>
           {canManageWidgets && <><button type="button" onClick={() => configureWidget(widget)} aria-label={`Configurar ${widget.title}`} title="Configurar"><Icon name="edit" size={13} /></button><span className="widget-control-divider" /></>}
           {!isTopology && <>
@@ -3233,17 +3290,27 @@ function App() {
   }
 
   if (authLoading) {
-    return <main className="login-screen"><div className="loading-banner"><span className="loading-spinner" /><div><strong>Verificando acesso</strong><span>Validando sua sessão segura…</span></div></div></main>
+    return <main className="login-screen"><div className="loading-banner"><span className="loading-spinner" /><div><strong>Carregando NTIBIX</strong><span>Preparando o painel de monitoramento…</span></div></div></main>
   }
   if (!authUser) {
-    return window.location.hash.startsWith('#/login')
-      ? <LoginScreen onLogin={handleLogin} loading={loginLoading} error={authError} />
-      : <UnauthorizedScreen onLoginRoute={goToLogin} />
+    const route = window.location.hash.split('?')[0]
+    if (route === '#/login' || route === '#/unauthorized') {
+      if (hasLoginIntent()) {
+        return <LoginScreen onLogin={handleLogin} loading={loginLoading} error={authError} />
+      }
+      // Sem login basta seguir anônimo: o painel abre em modo visualização;
+      // alterações e configurações continua exigindo conta autenticada.
+      // Uma URL salva em rota de autenticação (TV) não prende o visitante
+      // na tela de login — o redirecionamento leva ao painel em seguida.
+      if (!configError) {
+        return <main className="login-screen"><div className="loading-banner"><span className="loading-spinner" /><div><strong>Carregando NTIBIX</strong><span>Abrindo o painel de monitoramento…</span></div></div></main>
+      }
+    }
   }
-  if (!config || configOwnerId !== authUser.id) {
+  if (!config || (authUser && configOwnerId !== authUser.id)) {
     return (
       <main className="login-screen">
-        {configLoading || configOwnerId !== authUser.id
+        {configLoading || (authUser && configOwnerId !== authUser.id)
           ? <div className="loading-banner" role="status" aria-live="polite"><span className="loading-spinner" /><div><strong>Carregando configurações</strong><span>Buscando os painéis e preferências salvos...</span></div></div>
           : <div className="error-banner config-error" role="alert"><Icon name="alert" size={18} /><div><strong>Não foi possível carregar os painéis</strong><span>{configError || 'Tente novamente em alguns instantes.'}</span><button className="config-retry-button" type="button" onClick={() => { setConfigError(''); setConfigLoading(true); setConfigReload((revision) => revision + 1) }}><Icon name="refresh" size={14} />Tentar novamente</button></div></div>}
       </main>
@@ -3265,9 +3332,9 @@ function App() {
 
         <div className="nav-label">MONITORAMENTO</div>
         <nav className="main-nav" aria-label="Navegação principal">
-          {authUser.role !== 'view' && <a className={`nav-link ${page === 'overview' ? 'active' : ''}`} href="#/overview"><Icon name="dashboard" /><span>Visão geral</span><span className="nav-active-mark" /></a>}
+          {authUser?.role !== 'view' && <a className={`nav-link ${page === 'overview' ? 'active' : ''}`} href="#/overview"><Icon name="dashboard" /><span>Visão geral</span><span className="nav-active-mark" /></a>}
           <a className={`nav-link ${page === 'dashboards' || page === 'dashboard' ? 'active' : ''}`} href="#/dashboards"><Icon name="dashboard" /><span>Painéis</span><span className="nav-count">{config?.dashboards.length ?? '—'}</span></a>
-          {authUser.role !== 'view' && <>
+          {authUser?.role !== 'view' && <>
             <a className={`nav-link ${page === 'connectivity' ? 'active' : ''}`} href="#/connectivity"><Icon name="network" /><span>Conectividade</span><span className="nav-count">{dashboard.icmp.length || '—'}</span></a>
             <a className={`nav-link ${page === 'servers' ? 'active' : ''}`} href="#/servers"><Icon name="server" /><span>Servidores</span><span className="nav-count">{dashboard.servers.length || '—'}</span></a>
             <a className={`nav-link ${page === 'ups' ? 'active' : ''}`} href="#/ups"><Icon name="battery" /><span>Nobreaks</span><span className="nav-count">{dashboard.ups.length || '—'}</span></a>
@@ -3330,21 +3397,32 @@ function App() {
               <button type="button" aria-label="Diminuir tamanho" title="Diminuir tamanho" onClick={() => changePageZoom(-PAGE_ZOOM_STEP)} disabled={pageZoomEffective <= PAGE_ZOOM_MIN}>−</button>
               <button type="button" aria-label="Aumentar tamanho" title="Aumentar tamanho" onClick={() => changePageZoom(PAGE_ZOOM_STEP)} disabled={pageZoomEffective >= PAGE_ZOOM_MAX}>+</button>
             </div>}
-            <span className="user-role-label">{ROLE_LABELS[authUser.role]?.split(' · ')[0]}</span>
-            <button
-              className="user-avatar"
-              type="button"
-              aria-label={`Sair da conta ${authUser.username}`}
-              title={`Sair · ${authUser.username}`}
-              onClick={() => setConfirmation({
-                title: 'Deseja realmente sair?',
-                message: `Você está conectado como ${authUser.username}. Confirma o encerramento da sessão?`,
-                confirmLabel: 'Sair',
-                onConfirm: handleLogout,
-              })}
-            >
-              {authUser.username.slice(0, 2).toUpperCase()}
-            </button>
+            {authUser ? <>
+              <span className="user-role-label">{ROLE_LABELS[authUser.role]?.split(' · ')[0]}</span>
+              <button
+                className="user-avatar"
+                type="button"
+                aria-label={`Sair da conta ${authUser.username}`}
+                title={`Sair · ${authUser.username}`}
+                onClick={() => setConfirmation({
+                  title: 'Deseja realmente sair?',
+                  message: `Você está conectado como ${authUser.username}. Confirma o encerramento da sessão?`,
+                  confirmLabel: 'Sair',
+                  onConfirm: handleLogout,
+                })}
+              >
+                {authUser.username.slice(0, 2).toUpperCase()}
+              </button>
+            </> : (
+              <button
+                className="edit-panel-button"
+                type="button"
+                onClick={goToLogin}
+                title="Entrar para alterar painéis e configurações"
+              >
+                <Icon name="shield" size={14} />Entrar
+              </button>
+            )}
           </div>
         </header>
 
@@ -3358,7 +3436,7 @@ function App() {
             <div className="heading-actions">
               <div className="refresh-chip"><Icon name="clock" size={15} /><span>{autoRefresh ? 'Atualização automática' : 'Atualização pausada'}</span><strong>{refreshSeconds >= 60 ? `${refreshSeconds / 60}min` : `${refreshSeconds}s`}</strong></div>
               {page === 'dashboards' && <>
-                <button className="edit-panel-button" type="button" onClick={() => setDashboardCreateOpen(true)}><Icon name="plus" size={15} />Novo painel</button>
+                {authUser && <button className="edit-panel-button" type="button" onClick={() => setDashboardCreateOpen(true)}><Icon name="plus" size={15} />Novo painel</button>}
                 {isAdministrator && <>
                   <button className="edit-panel-button" type="button" onClick={exportDashboards} disabled={backupBusy} title="Baixa um JSON com todos os painéis, seções, indicadores, mapas e preferências para uso na migração"><Icon name="download" size={15} />Exportar painéis</button>
                   <button className="edit-panel-button" type="button" onClick={() => backupFileInputRef.current?.click()} disabled={backupBusy} title="Importa um JSON exportado para migrar os painéis para este ambiente"><Icon name="upload" size={15} />Importar painéis</button>
@@ -3663,7 +3741,7 @@ function App() {
                       {sectionCards.map((ups) => <UpsCard key={ups.host_name} ups={ups} />)}
                       {upsCameraWidgets.map((widget) => (
                         <div className={`custom-widget-wrap ups-camera-slot widget-width-${widget.width || 2}`} style={{ '--widget-height': widget.height || 3 }} key={widget.id}>
-                          <MetricWidget widget={{ ...widget, dashboardType: layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} alerts={dashboard.alerts} onAcknowledge={acknowledgeAlert} canAcknowledge={authUser?.role !== 'view'} updatedAt={dashboard.updatedAt} />
+                          <MetricWidget widget={{ ...widget, dashboardType: layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} alerts={dashboard.alerts} onAcknowledge={acknowledgeAlert} canAcknowledge={authUser ? authUser.role !== 'view' : false} updatedAt={dashboard.updatedAt} />
                           {canEditThisDashboard && <div className="widget-controls" role="group" aria-label={`Controles de ${widget.title}`}>
                             {canManageWidgets && <><button type="button" onClick={() => configureWidget(widget)} aria-label={`Configurar ${widget.title}`} title="Configurar"><Icon name="edit" size={13} /></button><span className="widget-control-divider" /></>}
                             {canManageWidgets && <button type="button" className="widget-remove-button" onClick={() => removeWidget(widget)} aria-label={`Remover ${widget.title}`} title="Remover"><Icon name="close" size={13} /></button>}
@@ -3683,7 +3761,7 @@ function App() {
                     <div className="custom-widget-grid consumption-widget-grid">
                       {sectionWidgets.map((widget, index) => (
                         <div className={`custom-widget-wrap widget-width-${widget.width || 1}`} style={{ '--widget-height': widget.height || 2, ...(widgetGridPlacement(widget) || {}) }} key={widget.id}>
-                          <MetricWidget widget={{ ...widget, dashboardType: layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} alerts={dashboard.alerts} onAcknowledge={acknowledgeAlert} canAcknowledge={authUser?.role !== 'view'} updatedAt={dashboard.updatedAt} />
+                          <MetricWidget widget={{ ...widget, dashboardType: layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} alerts={dashboard.alerts} onAcknowledge={acknowledgeAlert} canAcknowledge={authUser ? authUser.role !== 'view' : false} updatedAt={dashboard.updatedAt} />
                           {canEditThisDashboard && <div className={`widget-controls ${canManageWidgets ? '' : 'moderator-controls'}`} role="group" aria-label={`Controles de ${widget.title}`}>
                             {isAdministrator && <><button type="button" onClick={() => configureWidget(widget)} aria-label={`Configurar ${widget.title}`} title="Configurar"><Icon name="edit" size={13} /></button><span className="widget-control-divider" /></>}
                             <button type="button" onClick={() => moveWidget(widget.id, -1)} disabled={index === 0} aria-label={`Mover ${widget.title} para esquerda`} title="Mover para esquerda"><Icon name="chevron" size={14} className="chevron-left" /></button>
@@ -3729,7 +3807,7 @@ function App() {
                   <div className="custom-widget-grid section-camera-grid">
                     {sectionWidgetsToShow.map((widget) => (
                       <div className={`custom-widget-wrap widget-width-${widget.width || 2}`} style={{ '--widget-height': widget.height || 3, ...(widgetGridPlacement(widget) || {}) }} key={widget.id}>
-                        <MetricWidget widget={{ ...widget, dashboardType: layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} alerts={dashboard.alerts} onAcknowledge={acknowledgeAlert} canAcknowledge={authUser?.role !== 'view'} updatedAt={dashboard.updatedAt} />
+                        <MetricWidget widget={{ ...widget, dashboardType: layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} alerts={dashboard.alerts} onAcknowledge={acknowledgeAlert} canAcknowledge={authUser ? authUser.role !== 'view' : false} updatedAt={dashboard.updatedAt} />
                         {canEditThisDashboard && <div className="widget-controls" role="group" aria-label={`Controles de ${widget.title}`}>
                           {canManageWidgets && <><button type="button" onClick={() => configureWidget(widget)} aria-label={`Configurar ${widget.title}`} title="Configurar"><Icon name="edit" size={13} /></button><span className="widget-control-divider" /></>}
                           {canManageWidgets && <>
@@ -3763,7 +3841,7 @@ function App() {
                 title={`${alert.hostName}: ${alert.description}`}
                 onClick={() => {
                   setAlertCenterOpen(false)
-                  window.location.hash = authUser.role === 'view'
+                  window.location.hash = authUser?.role === 'view'
                     ? `#/dashboard/${authUser.dashboardIds[0]}`
                     : '#/alerts'
                 }}
@@ -3774,18 +3852,18 @@ function App() {
               </button>
             )) : <p className="global-alert-empty">Nenhum alerta ativo no momento.</p>}
           </div>
-          {authUser.role !== 'view' && <a className="global-alert-footer" href="#/alerts" onClick={() => setAlertCenterOpen(false)}>Abrir central de alertas <span>→</span></a>}
+          {authUser?.role !== 'view' && <a className="global-alert-footer" href="#/alerts" onClick={() => setAlertCenterOpen(false)}>Abrir central de alertas <span>→</span></a>}
         </section>,
         document.body,
       )}
-      {alertToast && authUser && (
+      {alertToast && (
         createPortal(<aside className={`alert-toast ${alertToast.severity}`} role="alert" aria-live="assertive">
           <button
             className="alert-toast-content"
             type="button"
             onClick={() => {
               setAlertToast(null)
-              window.location.hash = authUser.role === 'view'
+              window.location.hash = authUser?.role === 'view'
                 ? `#/dashboard/${authUser.dashboardIds[0]}`
                 : '#/alerts'
             }}

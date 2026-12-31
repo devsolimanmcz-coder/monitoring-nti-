@@ -73,7 +73,10 @@ function setSessionCookie(response, token) {
     secure: process.env.NODE_ENV === 'production',
     sameSite: 'strict',
     path: '/',
-    maxAge: 8 * 60 * 60 * 1000,
+    // 30 dias: acompanha a sessão do servidor (renovação deslizante). O
+    // cookie gira a cada request autenticado, então enquanto a tela
+    // consome dados ele nunca morre — a TV nunca pede login.
+    maxAge: 30 * 24 * 60 * 60 * 1000,
   })
 }
 
@@ -94,6 +97,9 @@ function requireAuth(request, response, next) {
   }
   request.authUser = user
   request.authToken = readSessionToken(request)
+  // Gira o cookie a cada request: a validade do navegador acompanha a
+  // atividade da tela (mesma política deslizante da sessão no servidor).
+  setSessionCookie(response, request.authToken)
   next()
 }
 
@@ -135,7 +141,9 @@ function filteredConfigForUser(config, user) {
 }
 
 async function userCanReadHistoryItems(user, itemIds) {
-  if (user.role !== 'view') return true
+  // Anônimo (navegação pública) lê qualquer item; a restrição vale só
+  // para contas com papel de visualização.
+  if (!user || user.role !== 'view') return true
   const config = await readDashboardConfig()
   const permittedIds = new Set(config.dashboards
     .filter((dashboard) => (
@@ -305,10 +313,13 @@ app.get('/api/health', async (_request, response) => {
   })
 })
 
-app.get('/api/dashboard-config', requireAuth, async (request, response) => {
+// Ler o layout dos painéis é público (navegar não exige login); havendo
+// sessão, aplica-se o filtro por conta. Alterar continua exigindo login.
+app.get('/api/dashboard-config', async (request, response) => {
   try {
     const fullConfig = await readDashboardConfig()
-    const config = filteredConfigForUser(fullConfig, request.authUser)
+    const user = getAuthenticatedUser(readSessionToken(request))
+    const config = user ? filteredConfigForUser(fullConfig, user) : fullConfig
     if (!config) {
       // Conta sem nenhum painel visível ainda: devolve uma configuração
       // válida e vazia para que o usuário possa criar o próprio painel.
@@ -403,7 +414,9 @@ app.post('/api/backup/import', requireAuth, requireRole('administrator'), async 
   }
 })
 
-app.get('/api/catalog', requireAuth, async (request, response) => {
+// Leituras de catálogo/histórico/dashboard são públicas (navegação
+// livre entre dashboards e painéis); alterações continuam exigindo login.
+app.get('/api/catalog', async (request, response) => {
   try {
     const hostIdValue = request.query.hostId
     const hostId = hostIdValue === undefined ? 0 : Number(hostIdValue)
@@ -436,7 +449,7 @@ app.get('/api/catalog', requireAuth, async (request, response) => {
   }
 })
 
-app.get('/api/catalog/hosts', requireAuth, async (_request, response) => {
+app.get('/api/catalog/hosts', async (_request, response) => {
   try {
     const [rows] = await getPool().query(CATALOG_HOSTS_QUERY)
     response.json(rows.map((row) => ({ hostId: Number(row.hostid), hostName: row.host })))
@@ -507,7 +520,7 @@ async function readBatchHistory(itemIds, range, seconds) {
   return result
 }
 
-app.get('/api/history', requireAuth, async (request, response) => {
+app.get('/api/history', async (request, response) => {
   const rawIds = typeof request.query.itemIds === 'string' ? request.query.itemIds : ''
   const itemIds = [...new Set(rawIds.split(',').map(Number))]
   const range = typeof request.query.range === 'string' ? request.query.range : '1h'
@@ -539,7 +552,7 @@ app.get('/api/history', requireAuth, async (request, response) => {
   }
 })
 
-app.get('/api/history/:itemId', requireAuth, async (request, response) => {
+app.get('/api/history/:itemId', async (request, response) => {
   const itemId = Number(request.params.itemId)
   const range = typeof request.query.range === 'string' ? request.query.range : '1h'
   const seconds = HISTORY_RANGES.get(range)
@@ -583,7 +596,9 @@ app.get('/api/history/:itemId', requireAuth, async (request, response) => {
   }
 })
 
-app.get('/api/alerts', requireAuth, requireRole('administrator', 'moderator'), async (_request, response) => {
+// Leitura de alertas é pública (a TV exibe sem login); reconhecer
+// continuam exigindo admin/moderador.
+app.get('/api/alerts', async (_request, response) => {
   try {
     const config = await readDashboardConfig()
     response.json({ alerts: config.alerts, events: config.alertEvents, rules: config.alertRules })
@@ -744,7 +759,7 @@ function getDashboardSnapshot() {
   )
 }
 
-app.get('/api/dashboard', requireAuth, async (request, response) => {
+app.get('/api/dashboard', async (request, response) => {
   let snapshot
   try {
     snapshot = await getDashboardSnapshot()
@@ -775,7 +790,7 @@ app.get('/api/dashboard', requireAuth, async (request, response) => {
       alertEvents: savedConfig.alertEvents,
       preferences: savedConfig.preferences,
     }
-    if (request.authUser.role !== 'administrator') {
+    if (request.authUser && request.authUser.role !== 'administrator') {
       // Sem painéis visíveis a lista de permissões fica vazia: todos os
       // dados são filtrados e o usuário trabalha com painéis vazios.
       const dashboards = filteredConfigForUser(savedConfig, request.authUser)?.dashboards || []
