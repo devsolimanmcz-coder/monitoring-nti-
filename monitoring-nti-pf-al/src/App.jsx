@@ -1086,7 +1086,7 @@ function WidgetDialog({ onClose, onSave, widget, dashboardType, sectionId, secti
   const [hasMoreItems, setHasMoreItems] = useState(false)
   const [incidentsIncludeResolved, setIncidentsIncludeResolved] = useState(widget?.includeResolved === true)
   const [incidentsLimit, setIncidentsLimit] = useState(widget?.limit || 30)
-  const [hostsLoading, setHostsLoading] = useState(!['camera', 'ups', 'incidents'].includes(initialType))
+  const [hostsLoading, setHostsLoading] = useState(!['camera', 'ups', 'incidents', 'map-label'].includes(initialType))
   const [itemsLoading, setItemsLoading] = useState(false)
   const [error, setError] = useState('')
   const [itemError, setItemError] = useState('')
@@ -1122,7 +1122,7 @@ function WidgetDialog({ onClose, onSave, widget, dashboardType, sectionId, secti
   }
 
   useEffect(() => {
-    if (['camera', 'ups'].includes(type)) return undefined
+    if (['camera', 'ups', 'map-label'].includes(type)) return undefined
     const controller = new AbortController()
     fetch('/api/catalog/hosts', { signal: controller.signal })
       .then(async (response) => {
@@ -1241,6 +1241,27 @@ function WidgetDialog({ onClose, onSave, widget, dashboardType, sectionId, secti
       })
       return
     }
+    if (type === 'map-label') {
+      if (!title.trim()) {
+        setError('Informe o texto da etiqueta de área.')
+        return
+      }
+      onSave({
+        id: widget?.id || createId(),
+        title: title.trim(),
+        type,
+        ...((widget?.sectionId || sectionId) ? { sectionId: widget?.sectionId || sectionId } : {}),
+        mapSizePx,
+        mapCols: widget?.mapCols || 4,
+        mapRows: widget?.mapRows || 4,
+        mapX: widget?.mapX ?? null,
+        mapY: widget?.mapY ?? null,
+        width: widget?.width || 1,
+        height: widget?.height || 1,
+        col: col ? Number(col) : null,
+      })
+      return
+    }
     if (!selected) return
     const items = type === 'timeseries' ? selectedItems : [selected]
     if (!items.length || (type === 'timeseries' && selectedItemIds.length !== items.length)) return
@@ -1280,12 +1301,12 @@ function WidgetDialog({ onClose, onSave, widget, dashboardType, sectionId, secti
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <form className={`section-dialog widget-dialog ${type === 'timeseries' ? 'timeseries-dialog' : ''}`} role="dialog" aria-modal="true" aria-labelledby="widget-dialog-title" onSubmit={submit}>
-        <div className="dialog-heading"><div><span className="eyebrow">{type === 'camera' ? 'TRANSMISSÃO AO VIVO' : type === 'ups' ? 'MONITORAMENTO DE ENERGIA' : type === 'incidents' ? 'INCIDENTES · ESTILO ZABBIX' : 'MÉTRICAS NUMÉRICAS DO ZABBIX'}</span><h2 id="widget-dialog-title">{widget ? 'Configurar indicador' : 'Adicionar indicador'}</h2></div><button className="dialog-close" type="button" aria-label="Fechar" onClick={onClose}><Icon name="close" size={17} /></button></div>
+        <div className="dialog-heading"><div><span className="eyebrow">{type === 'camera' ? 'TRANSMISSÃO AO VIVO' : type === 'ups' ? 'MONITORAMENTO DE ENERGIA' : type === 'incidents' ? 'INCIDENTES · ESTILO ZABBIX' : type === 'map-label' ? 'ETIQUETA DE ÁREA NO MAPA' : 'MÉTRICAS NUMÉRICAS DO ZABBIX'}</span><h2 id="widget-dialog-title">{widget ? 'Configurar indicador' : 'Adicionar indicador'}</h2></div><button className="dialog-close" type="button" aria-label="Fechar" onClick={onClose}><Icon name="close" size={17} /></button></div>
         <label className="dialog-field widget-type-field"><span>Tipo de visualização</span><select value={type} onChange={(event) => { const nextType = event.target.value; setType(nextType); setError(''); if (nextType !== 'timeseries') { setSelectedItemIds((current) => current.slice(0, 1)); setItemId((current) => current || String(selectedItemIds[0] || '')) } }}>
           {sectionId && !['consumption', 'topology'].includes(sectionKind)
             ? <><option value="timeseries">Gráfico temporal (até 8 itens)</option><option value="camera">Câmera ao vivo</option><option value="incidents">Incidentes (problemas) estilo Zabbix</option></>
             : sectionId && sectionKind === 'topology'
-              ? <><option value="availability">Host com estado UP / DOWN</option><option value="timeseries">Gráfico de métricas</option><option value="camera">Câmera ao vivo</option></>
+              ? <><option value="availability">Host com estado UP / DOWN</option><option value="timeseries">Gráfico de métricas</option><option value="camera">Câmera ao vivo</option><option value="map-label">Etiqueta de área no mapa</option></>
             : ['network', 'topology'].includes(dashboardType)
               ? <><option value="availability">Host UP / DOWN</option><option value="timeseries">Gráfico temporal (até 8 itens)</option><option value="camera">Câmera ao vivo</option><option value="ups">Monitoramento de nobreak</option><option value="incidents">Incidentes (problemas) estilo Zabbix</option></>
               : <><option value="timeseries">Gráfico temporal (até 8 itens)</option><option value="metric">Valor atual</option><option value="camera">Câmera ao vivo</option><option value="ups">Monitoramento de nobreak</option><option value="incidents">Incidentes (problemas) estilo Zabbix</option></>}
@@ -1301,7 +1322,9 @@ function WidgetDialog({ onClose, onSave, widget, dashboardType, sectionId, secti
           <label className="dialog-field"><span>Máximo de linhas</span><input type="number" min="1" max="200" step="1" value={incidentsLimit} onChange={(event) => setIncidentsLimit(Number(event.target.value))} /><span className="dialog-hint">Padrão: 30 linhas. As ocorrências mais graves e antigas ficam no topo.</span></label>
           <p className="dialog-hint">Exibe os problemas do Zabbix em tabela no estilo "Problemas": data, status, host, informação, severidade, duração e reconhecimento. Os incidentes ativos são reconhecidos pelo botão da coluna Reconhecimento; a resolução é automática quando a condição se normaliza. A lista atualiza junto com o painel.</p>
         </>}
-        {!['camera', 'ups', 'incidents'].includes(type) && <label className="dialog-field widget-host-field"><span>Equipamento</span><select autoFocus value={hostId} onChange={(event) => { setHostId(event.target.value); setItemId(''); setItemPickerValue(''); setSelectedItemIds([]); setSelectedItemDetails([]); setSeriesColors(new Map()); setTitle(''); setSearch(''); setItemPage(0); setHasMoreItems(false); setCatalog([]) }} required><option value="">{hostsLoading ? 'Carregando equipamentos...' : 'Selecione um equipamento...'}</option>{hosts.map((host) => <option key={host.hostId} value={host.hostId}>{host.hostName}</option>)}</select></label>}
+        {type === 'map-label' && <label className="dialog-field"><span>Texto da etiqueta</span><input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="TOPOLOGIA ANDAR TÉRREO" autoFocus /><span className="dialog-hint">Título de área desenhado dentro do mapa (andar, zona ou sala).</span></label>}
+        {type === 'map-label' && <label className="dialog-field"><span>Largura da etiqueta (px)</span><input type="number" min="56" max="480" step="8" value={mapSizePx} onChange={(event) => setMapSizePx(Math.max(56, Math.min(480, Number(event.target.value) || 56)))} /><span className="dialog-hint">Largura da faixa de texto no mapa.</span></label>}
+        {!['camera', 'ups', 'incidents', 'map-label'].includes(type) && <label className="dialog-field widget-host-field"><span>Equipamento</span><select autoFocus value={hostId} onChange={(event) => { setHostId(event.target.value); setItemId(''); setItemPickerValue(''); setSelectedItemIds([]); setSelectedItemDetails([]); setSeriesColors(new Map()); setTitle(''); setSearch(''); setItemPage(0); setHasMoreItems(false); setCatalog([]) }} required><option value="">{hostsLoading ? 'Carregando equipamentos...' : 'Selecione um equipamento...'}</option>{hosts.map((host) => <option key={host.hostId} value={host.hostId}>{host.hostName}</option>)}</select></label>}
         {error && <p className="dialog-error" role="alert">{error}</p>}
         {!['camera', 'ups', 'incidents'].includes(type) && hostId && <>
           {type === 'timeseries' && <label className="dialog-field widget-range-field"><span>Período do gráfico</span><select value={range} onChange={(event) => setRange(event.target.value)}><option value="15m">Últimos 15 minutos</option><option value="1h">Última hora</option><option value="3h">Últimas 3 horas</option><option value="6h">Últimas 6 horas</option><option value="24h">Último dia</option><option value="7d">Últimos 7 dias</option><option value="30d">Últimos 30 dias (mensal)</option></select></label>}
@@ -1793,7 +1816,7 @@ function App() {
   const autoRefresh = config?.preferences?.autoRefresh !== false
   const widgetItemIdsKey = useMemo(
     () => {
-      const metricWidgets = layout.widgets.filter((widget) => !['camera', 'ups'].includes(widget.type))
+      const metricWidgets = layout.widgets.filter((widget) => !['camera', 'ups', 'map-label'].includes(widget.type))
       const trafficConnections = getConnectionTrafficItems(layout.connections)
       const ranges = [...new Set([
         ...metricWidgets.map((widget) => widget.range || '1h'),
@@ -3176,6 +3199,7 @@ function App() {
 
   const renderDashboardWidget = (widget, index, isTopology = false) => {
     const isMapHost = isTopology && widget.type === 'availability'
+    const isMapLabel = isTopology && widget.type === 'map-label'
     const mapSize = widget.mapSizePx || 80
     const mapCols = widget.mapCols || 4
     const mapRows = widget.mapRows || 4
@@ -3183,7 +3207,7 @@ function App() {
     return (
       <div
         className={`custom-widget-wrap ${isTopology
-          ? `topology-widget-wrap ${isMapHost ? 'topology-host-wrap' : 'topology-chart-wrap'}`
+          ? `topology-widget-wrap ${isMapHost ? 'topology-host-wrap' : isMapLabel ? 'topology-label-wrap' : 'topology-chart-wrap'}`
           : `widget-width-${widget.width || 1}`}`}
         style={isTopology
           ? { '--map-size': `${mapSize}px`, width: '100%', height: '100%' }
@@ -3205,7 +3229,9 @@ function App() {
           }
         } : undefined}
       >
-        <MetricWidget widget={{ ...widget, dashboardType: isTopology ? 'topology' : layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} alerts={dashboard.alerts} onAcknowledge={acknowledgeAlert} canAcknowledge={authUser ? authUser.role !== 'view' : false} updatedAt={dashboard.updatedAt} />
+        {isMapLabel
+          ? <div className="topology-label-node"><Icon name="network" size={15} /><strong>{widget.title}</strong></div>
+          : <MetricWidget widget={{ ...widget, dashboardType: isTopology ? 'topology' : layout.type }} data={widgetHistories} upsDevices={dashboard.ups} onOpenCamera={openCameraWidget} floatingCameraId={floatingCamera?.id} alerts={dashboard.alerts} onAcknowledge={acknowledgeAlert} canAcknowledge={authUser ? authUser.role !== 'view' : false} updatedAt={dashboard.updatedAt} />}
         {canEditThisDashboard && <div className={`widget-controls nodrag ${canManageWidgets ? '' : 'moderator-controls'}`} role="group" aria-label={`Controles de ${widget.title}`}>
           {canManageWidgets && <><button type="button" onClick={() => configureWidget(widget)} aria-label={`Configurar ${widget.title}`} title="Configurar"><Icon name="edit" size={13} /></button><span className="widget-control-divider" /></>}
           {!isTopology && <>
@@ -3214,12 +3240,12 @@ function App() {
           </>}
           {canManageWidgets && <>
             <span className="widget-control-divider" />
-            <button type="button" onClick={() => resizeWidget(widget.id, -1)} disabled={isTopology ? isMapHost ? mapSize <= 56 : mapCols <= 2 && mapRows <= 4 : (widget.width || 1) <= 1} aria-label={`Reduzir tamanho de ${widget.title}`} title={isMapHost ? 'Diminuir bloco' : 'Diminuir tamanho'}>−</button>
-            <button type="button" onClick={() => resizeWidget(widget.id, 1)} disabled={isTopology ? isMapHost ? mapSize >= 480 : mapCols >= 24 && mapRows >= 24 : (widget.width || 1) >= 4} aria-label={`Aumentar tamanho de ${widget.title}`} title={isMapHost ? 'Aumentar bloco' : 'Aumentar tamanho'}>+</button>
+            <button type="button" onClick={() => resizeWidget(widget.id, -1)} disabled={isTopology ? (isMapLabel ? true : isMapHost ? mapSize <= 56 : mapCols <= 2 && mapRows <= 4) : (widget.width || 1) <= 1} aria-label={`Reduzir tamanho de ${widget.title}`} title={isMapHost ? 'Diminuir bloco' : 'Diminuir tamanho'}>−</button>
+            <button type="button" onClick={() => resizeWidget(widget.id, 1)} disabled={isTopology ? (isMapLabel ? true : isMapHost ? mapSize >= 480 : mapCols >= 24 && mapRows >= 24) : (widget.width || 1) >= 4} aria-label={`Aumentar tamanho de ${widget.title}`} title={isMapHost ? 'Aumentar bloco' : 'Aumentar tamanho'}>+</button>
             <button type="button" className="widget-remove-button" onClick={() => removeWidget(widget)} aria-label={`Remover ${widget.title}`} title="Remover"><Icon name="close" size={13} /></button>
           </>}
         </div>}
-        {canManageWidgets && isTopology && widget.type !== 'availability' && <button className="widget-resize-handle nodrag" type="button" onPointerDown={(event) => resizeMapWidgetByDrag(event, widget)} aria-label={`Arraste para redimensionar ${widget.title}`} title="Arraste para redimensionar"><Icon name="grip" size={14} /></button>}
+        {canManageWidgets && isTopology && !['availability', 'map-label'].includes(widget.type) && <button className="widget-resize-handle nodrag" type="button" onPointerDown={(event) => resizeMapWidgetByDrag(event, widget)} aria-label={`Arraste para redimensionar ${widget.title}`} title="Arraste para redimensionar"><Icon name="grip" size={14} /></button>}
         {canManageWidgets && !isTopology && <button className="widget-resize-handle nodrag" type="button" onPointerDown={(event) => resizeWidgetByDrag(event, widget)} aria-label={`Arraste para redimensionar ${widget.title}`} title="Arraste para redimensionar"><Icon name="grip" size={14} /></button>}
       </div>
     )

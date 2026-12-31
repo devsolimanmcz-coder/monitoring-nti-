@@ -3,6 +3,10 @@ function getMapWidgetSize(widget) {
     const size = widget.mapSizePx || 80
     return { width: size, height: size }
   }
+  // Etiqueta de área: faixa de texto fina no topo/fundo da zona do mapa.
+  if (widget.type === 'map-label') {
+    return { width: widget.mapSizePx || 320, height: 44 }
+  }
   return {
     width: (widget.mapCols || 4) * 92 - 12,
     height: Math.max(widget.mapRows || 4, 4) * 92 - 12,

@@ -77,7 +77,7 @@ export const DEFAULT_DASHBOARD_CONFIG = {
 }
 
 const allowedKinds = new Set(['icmp', 'servers', 'consumption', 'ups', 'topology'])
-const allowedWidgets = new Set(['metric', 'timeseries', 'availability', 'gauge', 'table', 'icmp', 'server', 'alerts', 'incidents', 'camera', 'ups'])
+const allowedWidgets = new Set(['metric', 'timeseries', 'availability', 'gauge', 'table', 'icmp', 'server', 'alerts', 'incidents', 'camera', 'ups', 'map-label'])
 const topologyDeviceKinds = new Set(['link', 'switch', 'router', 'vm', 'computer'])
 
 function normalizeWidgetGeometry(widget) {
@@ -226,6 +226,21 @@ function normalizeDashboard(dashboard) {
         ...(sectionId ? { sectionId } : {}),
         includeResolved: widget.includeResolved === true,
         limit,
+        ...geometry,
+      }
+    }
+    // Etiqueta de área no mapa: bloco de texto puro (título de andar/área),
+    // sem item monitorado — usada para desenhar zonas na topologia.
+    if (widget.type === 'map-label') {
+      const sectionId = typeof widget.sectionId === 'string' ? widget.sectionId : ''
+      if (widget.sectionId !== undefined && (!sectionId || !sectionIds.has(sectionId))) {
+        throw new Error('A etiqueta de área deve ser associada a uma seção válida do painel.')
+      }
+      return {
+        id: widget.id.slice(0, 80),
+        title: widget.title.trim(),
+        type: 'map-label',
+        ...(sectionId ? { sectionId } : {}),
         ...geometry,
       }
     }
